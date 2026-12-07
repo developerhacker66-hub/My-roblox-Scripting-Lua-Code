@@ -839,6 +839,8 @@ function Redz:Window(cfg)
 				Position = UDim2.new(1, -44, 0.5, -9),
 				BackgroundColor3 = Theme.FieldOn,
 				BorderSizePixel = 0,
+				Active = false,
+				ZIndex = 202,
 				Parent = row,
 			})
 			round(pill, 9)
@@ -848,19 +850,25 @@ function Redz:Window(cfg)
 				Position = UDim2.fromOffset(3, 3),
 				BackgroundColor3 = Theme.Text,
 				BorderSizePixel = 0,
+				Active = false,
+				ZIndex = 203,
 				Parent = pill,
 			})
 			round(dot, 6)
 
 			local hit = create("TextButton", {
 				Size = UDim2.fromScale(1, 1),
+				BackgroundColor3 = Theme.Field,
 				BackgroundTransparency = 1,
+				BorderSizePixel = 0,
 				Text = "",
 				AutoButtonColor = false,
 				Active = true,
-				ZIndex = 202,
+				ZIndex = 204,
 				Parent = row,
 			})
+
+			local api = {}
 
 			local function draw(anim)
 				local x = state and 19 or 3
@@ -877,13 +885,13 @@ function Redz:Window(cfg)
 
 			draw(false)
 
-			function hit.Set(v, fire)
+			function api.Set(v, fire)
 				state = v and true or false
 				draw(true)
 				if fire and fn then task.spawn(fn, state) end
 			end
 
-			function hit.Value()
+			function api.Value()
 				return state
 			end
 
@@ -898,7 +906,7 @@ function Redz:Window(cfg)
 			end)
 
 			register(row, text)
-			return hit
+			return api
 		end
 
 		function tab:Slider(text, minV, maxV, def, step, fn)
@@ -961,6 +969,7 @@ function Redz:Window(cfg)
 				Position = UDim2.new(0, 0, 0.5, -2),
 				BackgroundColor3 = Theme.FieldOn,
 				BorderSizePixel = 0,
+				Active = false,
 				Parent = grab,
 			})
 			round(track, 2)
@@ -969,6 +978,7 @@ function Redz:Window(cfg)
 				Size = UDim2.fromScale(0, 1),
 				BackgroundColor3 = Theme.Accent,
 				BorderSizePixel = 0,
+				Active = false,
 				Parent = track,
 			})
 			round(fill, 2)
@@ -1124,10 +1134,11 @@ local ok, err = xpcall(function()
 
 	local tab = ui:CreateTab("Main")
 	tab:Section("Pets")
-	local tgl = tab:Toggle("Auto Equip Best", false, function(on)
+	local tgl
+	tgl = tab:Toggle("Auto Equip Best", false, function(on)
 		ui:AutoEquip(on)
 		local real = ui:IsAutoEquip()
-		if tgl.Value() ~= real then tgl.Set(real, false) end
+		if tgl and tgl.Value() ~= real then tgl.Set(real, false) end
 	end)
 	tab:Label("Equips best every 10s while on.")
 	tab:Button("Equip Best Now", function()
