@@ -114,9 +114,11 @@ local function isMove(i)
 		or i.UserInputType == Enum.UserInputType.Touch
 end
 
--- absolute grab offset: position is rebuilt from the pointer every sample
+-- absolute grab offset; a full-screen layer keeps the gesture alive off-frame
 local function draggable(frame, handle, onTap, onHold)
 	local conns = {}
+	local cap
+	local capConns = {}
 	local id
 	local down = false
 	local travel = 0
@@ -130,6 +132,12 @@ local function draggable(frame, handle, onTap, onHold)
 	local function keep(sig, fn)
 		if sig then
 			conns[#conns + 1] = sig:Connect(fn)
+		end
+	end
+
+	local function capKeep(sig, fn)
+		if sig then
+			capConns[#capConns + 1] = sig:Connect(fn)
 		end
 	end
 
@@ -148,6 +156,69 @@ local function draggable(frame, handle, onTap, onHold)
 		frame.Position = UDim2.fromOffset(x, y)
 	end
 
+	-- same coordinates arrive twice when the cap sits over the frame;
+	-- an absolute write is idempotent and the second delta is zero
+	local function onMove(px, py)
+		if px < -OFF_LIMIT or py < -OFF_LIMIT then return end
+		if px > vw + OFF_LIMIT or py > vh + OFF_LIMIT then return end
+		if lastX then
+			local dx = px - lastX
+			local dy = py - lastY
+			travel = travel + math.sqrt(dx * dx + dy * dy)
+		end
+		lastX = px
+		lastY = py
+		push(px, py)
+	end
+
+	local function hit(i)
+		return down and i == id and isMove(i)
+	end
+
+	local function up(i)
+		if not down then return end
+		if i and i ~= id then return end
+		down = false
+		id = nil
+		lastX = nil
+		lastY = nil
+		if cap then
+			cap.Visible = false
+			cap.Active = false
+		end
+		if onHold then onHold(false) end
+		tap()
+	end
+
+	local function buildCap()
+		if cap and cap.Parent then
+			cap.Visible = true
+			cap.Active = true
+			return
+		end
+		local host = frame.Parent
+		if not host then return end
+		cap = create("Frame", {
+			Name = "DragCapture",
+			Size = UDim2.fromScale(1, 1),
+			Position = UDim2.fromOffset(0, 0),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Visible = true,
+			Active = true,
+			ZIndex = 500,
+			Parent = host,
+		})
+		capKeep(cap.InputChanged, function(i)
+			if hit(i) then
+				onMove(i.Position.X, i.Position.Y)
+			end
+		end)
+		capKeep(cap.InputEnded, function(i)
+			if isPress(i) then up(i) end
+		end)
+	end
+
 	keep(handle.InputBegan, function(i)
 		if not isPress(i) or down then return end
 		id = i
@@ -163,35 +234,15 @@ local function draggable(frame, handle, onTap, onHold)
 		limY = math.max(0, vh - frame.Size.Y.Offset)
 		offX = i.Position.X - frame.Position.X.Offset
 		offY = i.Position.Y - frame.Position.Y.Offset
+		buildCap()
 		if onHold then onHold(true) end
 	end)
 
 	keep(handle.InputChanged, function(i)
-		if not down or i ~= id or not isMove(i) then return end
-		local px = i.Position.X
-		local py = i.Position.Y
-		if px < -OFF_LIMIT or py < -OFF_LIMIT then return end
-		if px > vw + OFF_LIMIT or py > vh + OFF_LIMIT then return end
-		if lastX then
-			local dx = px - lastX
-			local dy = py - lastY
-			travel = travel + math.sqrt(dx * dx + dy * dy)
+		if hit(i) then
+			onMove(i.Position.X, i.Position.Y)
 		end
-		lastX = px
-		lastY = py
-		push(px, py)
 	end)
-
-	local function up(i)
-		if not down then return end
-		if i and i ~= id then return end
-		down = false
-		id = nil
-		lastX = nil
-		lastY = nil
-		if onHold then onHold(false) end
-		tap()
-	end
 
 	keep(handle.InputEnded, function(i)
 		if isPress(i) then up(i) end
@@ -203,8 +254,15 @@ local function draggable(frame, handle, onTap, onHold)
 	return function()
 		down = false
 		id = nil
+		for _, c in ipairs(capConns) do
+			pcall(function() c:Disconnect() end)
+		end
 		for _, c in ipairs(conns) do
 			pcall(function() c:Disconnect() end)
+		end
+		if cap then
+			pcall(function() cap:Destroy() end)
+			cap = nil
 		end
 	end
 end
@@ -599,6 +657,47 @@ function Redz:Window(opts)
 
 	function win:SetTitle(t)
 		title.Text = tostring(t)
+	end
+
+	-- auto equip best
+	local equipOn = false
+	local equipThread
+	local eggAction
+
+	local function remote()
+		if eggAction and eggAction.Parent then
+			return eggAction
+		end
+		local rs = game:GetService("ReplicatedStorage")
+		local rem = rs:FindFirstChild("Remotes")
+		eggAction = rem and rem:FindFirstChild("EggAction")
+		return eggAction
+	end
+
+	local function equipBest()
+		local ev = remote()
+		if not ev then return false end
+		return (pcall(function() ev:FireServer("EquipBest", nil) end))
+	end
+
+	function win:EquipOnce()
+		return equipBest()
+	end
+
+	local function setEquip(on)
+		equipOn = on and true or false
+		if not equipOn or equipThread then return end
+		equipThread = task.spawn(function()
+			while equipOn and not destroyed do
+				equipBest()
+				task.wait(10)
+			end
+			equipThread = nil
+		end)
+	end
+
+	function win:AutoEquip(on)
+		setEquip(on)
 	end
 
 	function win:CreateTab(name)
@@ -1056,6 +1155,7 @@ function Redz:Window(opts)
 	function win:Destroy()
 		if destroyed then return end
 		destroyed = true
+		equipOn = false
 		pcall(stopIcon)
 		pcall(stopGrip)
 		pcall(function() screen:Destroy() end)
@@ -1070,24 +1170,23 @@ end
 local ok, err = xpcall(function()
 	local ui = Redz:Window({ Title = "Redz Hub" })
 
-	local home = ui:CreateTab("Home")
-	home:Section("Main")
-	home:Label("Tap R to open. X hides. - collapses.")
-	home:Toggle("Example toggle", true, function(v)
-		print("toggle", v)
+	local tab = ui:CreateTab("Main")
+	tab:Section("Pets")
+	tab:Label("Auto equip best fires every 10s while switched on.")
+	tab:Toggle("Auto Equip Best", false, function(on)
+		ui:AutoEquip(on)
 	end)
-	home:Slider("Example slider", 0, 100, 40, 1, function(v)
-		print("slider", v)
+	tab:Button("Equip Best Now", function()
+		if not ui:EquipOnce() then
+			warn("[Redz] EggAction missing")
+		end
 	end)
-	home:Input("type...", "Example input", function(t)
-		print("input", t)
-	end)
-	home:Button("Hide window", function() ui:Hide() end)
+	tab:Button("Hide window", function() ui:Hide() end)
 
-	local extra = ui:CreateTab("Extra")
-	extra:Section("Stuff")
-	extra:Label("Second tab. Tiles switch pages, search filters.")
-	extra:Button("Destroy UI", function() ui:Destroy() end)
+	local about = ui:CreateTab("About")
+	about:Section("Info")
+	about:Label("Icon and header both drag, and the drag holds outside the frame.")
+	about:Button("Destroy UI", function() ui:Destroy() end)
 
 	ui:Show()
 end, debug.traceback)
