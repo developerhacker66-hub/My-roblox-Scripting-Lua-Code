@@ -101,19 +101,27 @@ local screen = create("ScreenGui", {
 	Parent = parentGui,
 })
 
+-- always visible, transparent, inactive: only turns
+-- active once a real drag starts, so taps pass through
 local cap = create("Frame", {
 	Name = "DragCapture",
 	Size = UDim2.fromScale(1, 1),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	Active = false,
-	Visible = false,
+	Visible = true,
 	ZIndex = 500,
 	Parent = screen,
 })
 
 local capMove
 local capStop
+
+local function capOff()
+	capMove = nil
+	capStop = nil
+	cap.Active = false
+end
 
 local Redz = {}
 local WW, WH = 0, 0
@@ -122,7 +130,6 @@ local destroyed = false
 local serial = 0
 local small = false
 local winPos
-local iconPos
 
 local function draggable(target, handle, bag, onTap, onHold)
 	local down = false
@@ -146,17 +153,18 @@ local function draggable(target, handle, bag, onTap, onHold)
 		local p = input.Position
 		bag.x = p.X - ox
 		bag.y = p.Y - oy
-		travel = math.max(travel, (p - grab).Magnitude)
+		local d = (p - grab).Magnitude
+		if d > travel then travel = d end
+		if not cap.Active and travel > TAP_LIMIT then
+			cap.Active = true
+		end
 		paint()
 	end
 
 	local function stop()
 		if not down then return end
 		down = false
-		capMove = nil
-		capStop = nil
-		cap.Active = false
-		cap.Visible = false
+		capOff()
 		if onHold then onHold(false) end
 		local quick = os.clock() - pressed <= TAP_TIME
 		if travel <= TAP_LIMIT and quick and onTap then
@@ -175,8 +183,6 @@ local function draggable(target, handle, bag, onTap, onHold)
 		pressed = os.clock()
 		capMove = move
 		capStop = stop
-		cap.Active = true
-		cap.Visible = true
 		if onHold then onHold(true) end
 	end)
 
@@ -188,14 +194,7 @@ local function draggable(target, handle, bag, onTap, onHold)
 		if down and isPress(i) then stop() end
 	end)
 
-	local ok, conn = pcall(function()
-		return handle.InputBegan
-	end)
-	if ok then
-		conn = nil
-	end
-
-	return stop
+	return stop, paint
 end
 
 cap.InputChanged:Connect(function(i)
@@ -209,12 +208,12 @@ end)
 function Redz:Window(cfg)
 	cfg = cfg or {}
 	local win = {}
-	local iconBag = { x = 24, y = 0 }
+	local iconBag = { x = 0, y = 0 }
 	local winBag = { x = 0, y = 0 }
-	iconPos = iconBag
 	winPos = nil
 
 	local v0 = viewport()
+	iconBag.x = math.floor(v0.X - 70)
 	iconBag.y = math.floor(v0.Y - 96)
 
 	local icon = create("TextButton", {
@@ -247,7 +246,7 @@ function Redz:Window(cfg)
 	local main = create("Frame", {
 		Name = "Main",
 		Size = UDim2.fromOffset(440, 340),
-		Position = UDim2.fromOffset(0, 0),
+		Position = UDim2.fromOffset(-999, 0),
 		BackgroundColor3 = Theme.Bg,
 		BorderSizePixel = 0,
 		Visible = false,
@@ -308,7 +307,7 @@ function Redz:Window(cfg)
 		TextColor3 = Theme.Muted,
 		TextSize = 15,
 		Active = true,
-		ZIndex = 203,
+		ZIndex = 204,
 		Parent = main,
 	})
 	round(mini, 7)
@@ -324,7 +323,7 @@ function Redz:Window(cfg)
 		TextColor3 = Theme.Red,
 		TextSize = 12,
 		Active = true,
-		ZIndex = 203,
+		ZIndex = 204,
 		Parent = main,
 	})
 	round(shut, 7)
@@ -442,23 +441,6 @@ function Redz:Window(cfg)
 		rail.CanvasSize = UDim2.fromOffset(math.floor(s.X) + 4, 0)
 	end)
 
-	local function applySize()
-		local v2 = viewport()
-		local w = math.min(460, math.max(300, math.floor(v2.X) - 28))
-		local full = math.min(400, math.max(260, math.floor(v2.Y) - 96))
-		WW = w
-		WH = small and 44 or full
-		main.Size = UDim2.fromOffset(WW, WH)
-		body.Visible = not small
-		rail.Visible = not small
-		searchWrap.Visible = not small
-		if winPos then
-			winBag.x = winPos.X
-			winBag.y = winPos.Y
-			place()
-		end
-	end
-
 	local function place()
 		local v2 = viewport()
 		local limX = math.max(0, v2.X - WW)
@@ -467,6 +449,29 @@ function Redz:Window(cfg)
 		winBag.y = math.clamp(winBag.y, 0, limY)
 		main.Position = UDim2.fromOffset(winBag.x, winBag.y)
 		winPos = Vector2.new(winBag.x, winBag.y)
+	end
+
+	local function clampIcon()
+		local v2 = viewport()
+		local sz = icon.AbsoluteSize
+		local lx = math.max(0, v2.X - sz.X)
+		local ly = math.max(0, v2.Y - sz.Y)
+		iconBag.x = math.clamp(iconBag.x, 0, lx)
+		iconBag.y = math.clamp(iconBag.y, 0, ly)
+		icon.Position = UDim2.fromOffset(iconBag.x, iconBag.y)
+	end
+
+	local function applySize()
+		local v2 = viewport()
+		local w = math.min(460, math.max(300, math.floor(v2.X) - 28))
+		local full = math.min(400, math.max(250, math.floor(v2.Y) - 110))
+		WW = w
+		WH = small and 44 or full
+		main.Size = UDim2.fromOffset(WW, WH)
+		body.Visible = not small
+		rail.Visible = not small
+		searchWrap.Visible = not small
+		if winPos then place() end
 	end
 
 	local function pick(tile)
@@ -485,12 +490,12 @@ function Redz:Window(cfg)
 	local function filter()
 		local q = query
 		for _, row in ipairs(rows) do
-			if row.Frame and row.Frame.Parent then
+			local f = row.Frame
+			if f and f.Parent then
 				if q == "" then
-					row.Frame.Visible = true
+					f.Visible = true
 				else
-					row.Frame.Visible =
-						string.find(row.Text, q, 1, true) ~= nil
+					f.Visible = string.find(row.Text, q, 1, true) ~= nil
 				end
 			end
 		end
@@ -516,11 +521,11 @@ function Redz:Window(cfg)
 		place()
 
 		main.Visible = true
-		sc.Scale = 0.9
+		sc.Scale = 0.92
 		mainLine.Transparency = 1
 		iconLine.Transparency = 0.6
-		tw(sc, 0.24, { Scale = 1 }, Enum.EasingStyle.Back)
-		tw(mainLine, 0.22, { Transparency = 0 })
+		tw(sc, 0.2, { Scale = 1 }, Enum.EasingStyle.Back)
+		tw(mainLine, 0.2, { Transparency = 0 })
 	end
 
 	local function hide()
@@ -529,10 +534,10 @@ function Redz:Window(cfg)
 		serial += 1
 		local mine = serial
 		iconLine.Transparency = 0.2
-		tw(sc, 0.15, { Scale = 0.92 },
+		tw(sc, 0.13, { Scale = 0.94 },
 			Enum.EasingStyle.Quad, Enum.EasingDirection.In)
-		tw(mainLine, 0.15, { Transparency = 1 })
-		task.delay(0.16, function()
+		tw(mainLine, 0.13, { Transparency = 1 })
+		task.delay(0.14, function()
 			if mine == serial and not vis then
 				main.Visible = false
 			end
@@ -548,15 +553,14 @@ function Redz:Window(cfg)
 	mini.MouseButton1Click:Connect(function()
 		small = not small
 		applySize()
-		place()
 	end)
 
 	local function iconHold(on)
-		tw(iconLine, 0.14, {
+		tw(iconLine, 0.1, {
 			Transparency = on and 0 or 0.2,
 			Thickness = on and 2.5 or 1.5,
 		})
-		tw(icon, 0.14, {
+		tw(icon, 0.1, {
 			BackgroundColor3 = on and Theme.FieldOn or Theme.Panel,
 		})
 	end
@@ -565,7 +569,7 @@ function Redz:Window(cfg)
 
 	local stopGrip = draggable(main, grip, winBag, nil, function(on)
 		winPos = Vector2.new(winBag.x, winBag.y)
-		tw(mainLine, 0.14, {
+		tw(mainLine, 0.1, {
 			Color = on and Theme.Accent or Theme.Line,
 			Transparency = on and 0.4 or 0,
 		})
@@ -575,6 +579,20 @@ function Redz:Window(cfg)
 
 	function win:SetTitle(t)
 		title.Text = tostring(t)
+	end
+
+	-- keep both in view when the screen changes
+	do
+		local cam = workspace.CurrentCamera
+		if cam then
+			cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+				if destroyed then return end
+				clampIcon()
+				if vis then
+					applySize()
+				end
+			end)
+		end
 	end
 
 	local equipOn = false
@@ -754,18 +772,16 @@ function Redz:Window(cfg)
 			round(b, 7)
 
 			b.MouseEnter:Connect(function()
-				tw(b, 0.12, { BackgroundColor3 = Theme.FieldOn })
+				tw(b, 0.1, { BackgroundColor3 = Theme.FieldOn })
 			end)
 			b.MouseLeave:Connect(function()
-				tw(b, 0.12, { BackgroundColor3 = Theme.Field })
-			end)
-			b.Activated:Connect(function()
-				tw(b, 0.1, { BackgroundColor3 = Theme.AccentDim })
-				task.delay(0.11, function()
-					tw(b, 0.18, { BackgroundColor3 = Theme.Field })
-				end)
+				tw(b, 0.1, { BackgroundColor3 = Theme.Field })
 			end)
 			b.MouseButton1Click:Connect(function()
+				tw(b, 0.08, { BackgroundColor3 = Theme.AccentDim })
+				task.delay(0.1, function()
+					tw(b, 0.16, { BackgroundColor3 = Theme.Field })
+				end)
 				if fn then task.spawn(fn) end
 			end)
 
@@ -832,8 +848,8 @@ function Redz:Window(cfg)
 					dot.Position = UDim2.fromOffset(x, 3)
 					return
 				end
-				tw(pill, 0.18, { BackgroundColor3 = col })
-				tw(dot, 0.2, { Position = UDim2.fromOffset(x, 3) },
+				tw(pill, 0.16, { BackgroundColor3 = col })
+				tw(dot, 0.18, { Position = UDim2.fromOffset(x, 3) },
 					Enum.EasingStyle.Back)
 			end
 
@@ -849,11 +865,7 @@ function Redz:Window(cfg)
 				return state
 			end
 
-			local gap = 0
-			hit.Activated:Connect(function()
-				local now = os.clock()
-				if now - gap < 0.14 then return end
-				gap = now
+			hit.MouseButton1Click:Connect(function()
 				hit.Set(not state, true)
 			end)
 
@@ -1040,20 +1052,14 @@ function Redz:Window(cfg)
 			end
 
 			box.Focused:Connect(function()
-				tw(line, 0.14, { Color = Theme.Accent, Transparency = 0 })
+				tw(line, 0.12, { Color = Theme.Accent, Transparency = 0 })
 			end)
 			box.FocusLost:Connect(function(enter)
-				tw(line, 0.14, {
+				tw(line, 0.12, {
 					Color = Theme.Line,
 					Transparency = 0.45,
 				})
 				if enter then send() end
-			end)
-			box:GetPropertyChangedSignal("Text"):Connect(function()
-				if box.Text:sub(-1) == "\n" then
-					box.Text = box.Text:sub(1, -2)
-					send()
-				end
 			end)
 
 			register(row, text)
@@ -1071,6 +1077,7 @@ function Redz:Window(cfg)
 		if destroyed then return end
 		destroyed = true
 		equipOn = false
+		capOff()
 		pcall(stopIcon)
 		pcall(stopGrip)
 		pcall(function() screen:Destroy() end)
@@ -1103,8 +1110,8 @@ local ok, err = xpcall(function()
 
 	local about = ui:CreateTab("About")
 	about:Section("Info")
-	about:Label("Icon and header both drag.")
-	about:Label("The drag holds outside the frame.")
+	about:Label("Icon and header both drag the instant you touch.")
+	about:Label("Drag keeps tracking outside the frame.")
 	about:Button("Destroy UI", function()
 		ui:Destroy()
 	end)
