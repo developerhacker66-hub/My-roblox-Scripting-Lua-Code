@@ -101,7 +101,6 @@ local screen = create("ScreenGui", {
 	Parent = parentGui,
 })
 
--- hidden and inactive at rest so it can never eat a tap
 local cap = create("Frame", {
 	Name = "DragCapture",
 	Size = UDim2.fromScale(1, 1),
@@ -398,6 +397,69 @@ function Redz:Window(cfg)
 		})
 	end)
 
+	-- auto equip best: own state, own loop, nothing shared
+	local autoOn = false
+	local autoGen = 0
+	local autoNext = 0
+	local eggAction
+
+	local function remote()
+		if eggAction and eggAction.Parent then
+			return eggAction
+		end
+		local okr, rs = pcall(function()
+			return game:GetService("ReplicatedStorage")
+		end)
+		if not okr then
+			eggAction = nil
+			return nil
+		end
+		local rem = rs:FindFirstChild("Remotes")
+		eggAction = rem and rem:FindFirstChild("EggAction")
+		return eggAction
+	end
+
+	function win:EquipOnce()
+		local ev = remote()
+		if not ev then
+			warn("[Redz] EggAction missing")
+			return false
+		end
+		return (pcall(function() ev:FireServer("EquipBest", nil) end))
+	end
+
+	local function autoLoop(gen)
+		while autoOn and gen == autoGen and not destroyed do
+			if os.clock() >= autoNext then
+				win:EquipOnce()
+				autoNext = os.clock() + 10
+			end
+			task.wait(0.1)
+		end
+	end
+
+	function win:AutoEquip(on)
+		on = on and true or false
+		if on == autoOn then
+			return autoOn
+		end
+		autoOn = on
+		autoGen += 1
+		if not on or destroyed then
+			return autoOn
+		end
+		local gen = autoGen
+		task.spawn(function()
+			win:EquipOnce()
+			autoNext = os.clock() + 10
+			autoLoop(gen)
+		end)
+		return autoOn
+	end
+
+	function win:IsAutoEquip()
+		return autoOn
+	end
 		local rail = create("ScrollingFrame", {
 		Size = UDim2.new(1, -24, 0, 54),
 		Position = UDim2.fromOffset(12, 88),
@@ -591,55 +653,6 @@ function Redz:Window(cfg)
 			clampIcon()
 			if vis then applySize() end
 		end)
-	end
-
-	local equipOn = false
-	local equipThread
-	local eggAction
-	local equipLast = 0
-
-	local function remote()
-		if eggAction and eggAction.Parent then
-			return eggAction
-		end
-		local okr, rs = pcall(function()
-			return game:GetService("ReplicatedStorage")
-		end)
-		if not okr then return nil end
-		local rem = rs:FindFirstChild("Remotes")
-		eggAction = rem and rem:FindFirstChild("EggAction")
-		return eggAction
-	end
-
-	local function equipBest()
-		local ev = remote()
-		if not ev then
-			warn("[Redz] EggAction not found")
-			return false
-		end
-		equipLast = os.clock()
-		return (pcall(function() ev:FireServer("EquipBest", nil) end))
-	end
-
-	function win:EquipOnce()
-		return equipBest()
-	end
-
-	local function setEquip(on)
-		equipOn = on and true or false
-		if not equipOn then return end
-		if equipThread then return end
-		equipThread = task.spawn(function()
-			while equipOn and not destroyed do
-				if os.clock() - equipLast >= 10 then equipBest() end
-				task.wait(0.5)
-			end
-			equipThread = nil
-		end)
-	end
-
-	function win:AutoEquip(on)
-		setEquip(on)
 	end
 
 	function win:CreateTab(name)
@@ -879,7 +892,9 @@ function Redz:Window(cfg)
 				local now = os.clock()
 				if now - gap < 0.12 then return end
 				gap = now
-				hit.Set(not state, true)
+				state = not state
+				draw(true)
+				if fn then task.spawn(fn, state) end
 			end)
 
 			register(row, text)
@@ -1089,7 +1104,8 @@ function Redz:Window(cfg)
 	function win:Destroy()
 		if destroyed then return end
 		destroyed = true
-		equipOn = false
+		autoOn = false
+		autoGen += 1
 		capOff()
 		pcall(stopIcon)
 		pcall(stopGrip)
@@ -1110,7 +1126,8 @@ local ok, err = xpcall(function()
 	tab:Section("Pets")
 	local tgl = tab:Toggle("Auto Equip Best", false, function(on)
 		ui:AutoEquip(on)
-		if on then ui:EquipOnce() end
+		local real = ui:IsAutoEquip()
+		if tgl.Value() ~= real then tgl.Set(real, false) end
 	end)
 	tab:Label("Equips best every 10s while on.")
 	tab:Button("Equip Best Now", function()
@@ -1129,7 +1146,6 @@ local ok, err = xpcall(function()
 	end)
 
 	ui:Show()
-	print("[Redz] toggle:", tostring(tgl.Value()))
 end, debug.traceback)
 
 if not ok then
