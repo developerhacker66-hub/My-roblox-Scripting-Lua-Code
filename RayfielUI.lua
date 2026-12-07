@@ -1,5 +1,5 @@
 -- RedzUI.lua - mobile + PC
--- Icon opens, X hides. Offsets only, delta drag, no drift.
+-- Icon opens, X hides. Offsets only, absolute grab, no drift.
 -- Layout: header + search + tile strip + content. No side rail.
 
 local Players = game:GetService("Players")
@@ -10,7 +10,7 @@ pcall(function() CoreGui = game:GetService("CoreGui") end)
 local TAP_LIMIT = 8
 local TAP_TIME = 0.7
 local TAP_GAP = 0.22
-local SAMPLE_MIN = 0.01
+local OFF_LIMIT = 90
 
 local function waitFor(get, tries)
 	for i = 1, (tries or 200) do
@@ -114,7 +114,7 @@ local function isMove(i)
 		or i.UserInputType == Enum.UserInputType.Touch
 end
 
--- float offsets, one finger, no per-frame rounding
+-- absolute grab offset: position is rebuilt from the pointer every sample
 local function draggable(frame, handle, onTap, onHold)
 	local conns = {}
 	local id
@@ -122,9 +122,10 @@ local function draggable(frame, handle, onTap, onHold)
 	local travel = 0
 	local at = 0
 	local gapAt = 0
-	local rawX, rawY
+	local offX, offY
 	local lastX, lastY
 	local limX, limY
+	local vw, vh
 
 	local function keep(sig, fn)
 		if sig then
@@ -141,9 +142,9 @@ local function draggable(frame, handle, onTap, onHold)
 		onTap()
 	end
 
-	local function push()
-		local x = math.clamp(rawX, 0, limX)
-		local y = math.clamp(rawY, 0, limY)
+	local function push(px, py)
+		local x = math.clamp(px - offX, 0, limX)
+		local y = math.clamp(py - offY, 0, limY)
 		frame.Position = UDim2.fromOffset(x, y)
 	end
 
@@ -153,13 +154,15 @@ local function draggable(frame, handle, onTap, onHold)
 		down = true
 		travel = 0
 		at = os.clock()
-		rawX = frame.Position.X.Offset
-		rawY = frame.Position.Y.Offset
 		lastX = nil
 		lastY = nil
 		local v = viewport()
-		limX = math.max(0, v.X - frame.Size.X.Offset)
-		limY = math.max(0, v.Y - frame.Size.Y.Offset)
+		vw = v.X
+		vh = v.Y
+		limX = math.max(0, vw - frame.Size.X.Offset)
+		limY = math.max(0, vh - frame.Size.Y.Offset)
+		offX = i.Position.X - frame.Position.X.Offset
+		offY = i.Position.Y - frame.Position.Y.Offset
 		if onHold then onHold(true) end
 	end)
 
@@ -167,23 +170,16 @@ local function draggable(frame, handle, onTap, onHold)
 		if not down or i ~= id or not isMove(i) then return end
 		local px = i.Position.X
 		local py = i.Position.Y
-		if not lastX then
-			lastX = px
-			lastY = py
-			return
+		if px < -OFF_LIMIT or py < -OFF_LIMIT then return end
+		if px > vw + OFF_LIMIT or py > vh + OFF_LIMIT then return end
+		if lastX then
+			local dx = px - lastX
+			local dy = py - lastY
+			travel = travel + math.sqrt(dx * dx + dy * dy)
 		end
-		local dx = px - lastX
-		local dy = py - lastY
 		lastX = px
 		lastY = py
-		if math.abs(dx) > 180 or math.abs(dy) > 180 then return end
-		if math.abs(dx) < SAMPLE_MIN and math.abs(dy) < SAMPLE_MIN then
-			return
-		end
-		travel = travel + math.sqrt(dx * dx + dy * dy)
-		rawX = rawX + dx
-		rawY = rawY + dy
-		push()
+		push(px, py)
 	end)
 
 	local function up(i)
