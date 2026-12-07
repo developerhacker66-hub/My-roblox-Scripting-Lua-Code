@@ -37,8 +37,8 @@ local Theme = {
 local FONT = Enum.Font.Gotham
 local FONT_BOLD = Enum.Font.GothamBold
 
-local TAP_LIMIT = 8
-local TAP_TIME = 0.7
+local TAP_LIMIT = 6
+local TAP_TIME = 0.5
 
 local function tw(obj, dur, goal, style, dir)
 	local t = TweenInfo.new(
@@ -101,15 +101,14 @@ local screen = create("ScreenGui", {
 	Parent = parentGui,
 })
 
--- always visible, transparent, inactive: only turns
--- active once a real drag starts, so taps pass through
+-- hidden and inactive at rest so it can never eat a tap
 local cap = create("Frame", {
 	Name = "DragCapture",
 	Size = UDim2.fromScale(1, 1),
 	BackgroundTransparency = 1,
 	BorderSizePixel = 0,
 	Active = false,
-	Visible = true,
+	Visible = false,
 	ZIndex = 500,
 	Parent = screen,
 })
@@ -121,6 +120,7 @@ local function capOff()
 	capMove = nil
 	capStop = nil
 	cap.Active = false
+	cap.Visible = false
 end
 
 local Redz = {}
@@ -155,8 +155,9 @@ local function draggable(target, handle, bag, onTap, onHold)
 		bag.y = p.Y - oy
 		local d = (p - grab).Magnitude
 		if d > travel then travel = d end
-		if not cap.Active and travel > TAP_LIMIT then
+		if not cap.Visible and travel > TAP_LIMIT then
 			cap.Active = true
+			cap.Visible = true
 		end
 		paint()
 	end
@@ -183,6 +184,7 @@ local function draggable(target, handle, bag, onTap, onHold)
 		pressed = os.clock()
 		capMove = move
 		capStop = stop
+		paint()
 		if onHold then onHold(true) end
 	end)
 
@@ -194,7 +196,7 @@ local function draggable(target, handle, bag, onTap, onHold)
 		if down and isPress(i) then stop() end
 	end)
 
-	return stop, paint
+	return stop
 end
 
 cap.InputChanged:Connect(function(i)
@@ -213,8 +215,8 @@ function Redz:Window(cfg)
 	winPos = nil
 
 	local v0 = viewport()
-	iconBag.x = math.floor(v0.X - 70)
-	iconBag.y = math.floor(v0.Y - 96)
+	iconBag.x = math.floor((v0.X - 46) / 2)
+	iconBag.y = 10
 
 	local icon = create("TextButton", {
 		Name = "Icon",
@@ -395,6 +397,7 @@ function Redz:Window(cfg)
 			Transparency = 0.5,
 		})
 	end)
+
 		local rail = create("ScrollingFrame", {
 		Size = UDim2.new(1, -24, 0, 54),
 		Position = UDim2.fromOffset(12, 88),
@@ -556,11 +559,11 @@ function Redz:Window(cfg)
 	end)
 
 	local function iconHold(on)
-		tw(iconLine, 0.1, {
+		tw(iconLine, 0.09, {
 			Transparency = on and 0 or 0.2,
 			Thickness = on and 2.5 or 1.5,
 		})
-		tw(icon, 0.1, {
+		tw(icon, 0.09, {
 			BackgroundColor3 = on and Theme.FieldOn or Theme.Panel,
 		})
 	end
@@ -569,7 +572,7 @@ function Redz:Window(cfg)
 
 	local stopGrip = draggable(main, grip, winBag, nil, function(on)
 		winPos = Vector2.new(winBag.x, winBag.y)
-		tw(mainLine, 0.1, {
+		tw(mainLine, 0.09, {
 			Color = on and Theme.Accent or Theme.Line,
 			Transparency = on and 0.4 or 0,
 		})
@@ -581,29 +584,28 @@ function Redz:Window(cfg)
 		title.Text = tostring(t)
 	end
 
-	-- keep both in view when the screen changes
-	do
-		local cam = workspace.CurrentCamera
-		if cam then
-			cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
-				if destroyed then return end
-				clampIcon()
-				if vis then
-					applySize()
-				end
-			end)
-		end
+	local cam = workspace.CurrentCamera
+	if cam then
+		cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			if destroyed then return end
+			clampIcon()
+			if vis then applySize() end
+		end)
 	end
 
 	local equipOn = false
 	local equipThread
 	local eggAction
+	local equipLast = 0
 
 	local function remote()
 		if eggAction and eggAction.Parent then
 			return eggAction
 		end
-		local rs = game:GetService("ReplicatedStorage")
+		local okr, rs = pcall(function()
+			return game:GetService("ReplicatedStorage")
+		end)
+		if not okr then return nil end
 		local rem = rs:FindFirstChild("Remotes")
 		eggAction = rem and rem:FindFirstChild("EggAction")
 		return eggAction
@@ -611,7 +613,11 @@ function Redz:Window(cfg)
 
 	local function equipBest()
 		local ev = remote()
-		if not ev then return false end
+		if not ev then
+			warn("[Redz] EggAction not found")
+			return false
+		end
+		equipLast = os.clock()
 		return (pcall(function() ev:FireServer("EquipBest", nil) end))
 	end
 
@@ -621,11 +627,12 @@ function Redz:Window(cfg)
 
 	local function setEquip(on)
 		equipOn = on and true or false
-		if not equipOn or equipThread then return end
+		if not equipOn then return end
+		if equipThread then return end
 		equipThread = task.spawn(function()
 			while equipOn and not destroyed do
-				equipBest()
-				task.wait(10)
+				if os.clock() - equipLast >= 10 then equipBest() end
+				task.wait(0.5)
 			end
 			equipThread = nil
 		end)
@@ -836,7 +843,9 @@ function Redz:Window(cfg)
 				Size = UDim2.fromScale(1, 1),
 				BackgroundTransparency = 1,
 				Text = "",
+				AutoButtonColor = false,
 				Active = true,
+				ZIndex = 202,
 				Parent = row,
 			})
 
@@ -865,7 +874,11 @@ function Redz:Window(cfg)
 				return state
 			end
 
+			local gap = 0
 			hit.MouseButton1Click:Connect(function()
+				local now = os.clock()
+				if now - gap < 0.12 then return end
+				gap = now
 				hit.Set(not state, true)
 			end)
 
@@ -1097,12 +1110,11 @@ local ok, err = xpcall(function()
 	tab:Section("Pets")
 	local tgl = tab:Toggle("Auto Equip Best", false, function(on)
 		ui:AutoEquip(on)
+		if on then ui:EquipOnce() end
 	end)
-	tab:Label("Fires every 10s while on.")
+	tab:Label("Equips best every 10s while on.")
 	tab:Button("Equip Best Now", function()
-		if not ui:EquipOnce() then
-			warn("[Redz] EggAction missing")
-		end
+		ui:EquipOnce()
 	end)
 	tab:Button("Hide window", function()
 		ui:Hide()
@@ -1110,7 +1122,7 @@ local ok, err = xpcall(function()
 
 	local about = ui:CreateTab("About")
 	about:Section("Info")
-	about:Label("Icon and header both drag the instant you touch.")
+	about:Label("Icon and header drag on first touch.")
 	about:Label("Drag keeps tracking outside the frame.")
 	about:Button("Destroy UI", function()
 		ui:Destroy()
