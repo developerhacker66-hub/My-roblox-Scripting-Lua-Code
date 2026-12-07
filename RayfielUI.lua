@@ -9,6 +9,17 @@
 	  * Clicking the X ONLY hides the window. Nothing is destroyed, so tabs,
 	    toggles, sliders and typed text all survive and are where you left them.
 
+	MOTION
+	  * Dragging is delta-based and follows the finger through a smoothed
+	    RenderStepped spring, so it has no snapping and no coordinate drift.
+	  * Nothing is placed from absolute input coordinates, which is what made
+	    the pill jump a few pixels when a tap was read as a drag.
+
+	CLIPPING
+	  * The content panel clips to its own rounded corners, every row is inset
+	    from the edges, and a ScrollingFrame's scrollbar can no longer eat the
+	    right edge of a control.
+
 	MOBILE / DELTA NOTES
 	  Android executors frequently sandbox UserInputService, so every input path
 	  here runs on GuiObject signals (InputBegan / InputChanged / InputEnded /
@@ -42,11 +53,13 @@ local UserInputService = game:GetService("UserInputService")
 
 local TOUCH = UserInputService.TouchEnabled
 
---// input constants ----------------------------------------------------------
+--// input / motion constants -------------------------------------------------
 
-local TAP_MAX_TRAVEL = 10 -- px of finger/cursor movement still counted as a tap
+local TAP_MAX_TRAVEL = 10 -- px of net travel that still counts as a tap
 local TAP_MAX_TIME = 0.8 -- a "tap" held longer than this is not a tap
 local TAP_DEBOUNCE = 0.25 -- guards the double fire (InputEnded then Activated)
+local DRAG_FOLLOW = 20 -- higher = tighter follow. 20 is smooth but not laggy
+local DRAG_SETTLE = 0.2 -- px gap that counts as arrived, kills sub-pixel shimmer
 
 --// player / gui -------------------------------------------------------------
 
@@ -151,6 +164,13 @@ local function outline(inst, color, thickness, transparency)
 	})
 end
 
+-- one tween helper so every animation in here uses the same easing rules
+local function fade(inst, info, color)
+	if color then
+		TweenService:Create(inst, info, { BackgroundColor3 = color }):Play()
+	end
+end
+
 -- viewport, with a sane fallback: a bad viewport must never shove the UI to 0
 local function viewportSize()
 	local camera = workspace.CurrentCamera
@@ -186,15 +206,23 @@ end
 --[[
 	Drag + tap on GuiObject signals only.
 	Returns a cleanup function. `onTap` fires once per genuine tap.
+
+	Placement never reads an absolute input coordinate. Only the finger delta is
+	used, added to a target that a RenderStepped lerp eases the frame toward.
+	That is what keeps the pill exactly under the finger and stops it hopping
+	when a tap produces a couple of jitter pixels.
 ]]
-local function makeDraggable(frame, handle, onTap)
+local function makeDraggable(frame, handle, onTap, onGrabChange)
 	local conns = {}
 	local dragging = false
 	local moved = 0
 	local beganAt = 0
+	local startPos
 	local lastPos
-	local startOffset = Vector2.new()
 	local lastTap = 0
+	local target
+	local current
+	local followConn
 
 	local function track(signal, fn)
 		local conn = signal:Connect(fn)
@@ -202,12 +230,41 @@ local function makeDraggable(frame, handle, onTap)
 		return conn
 	end
 
+	local function stopFollow()
+		if followConn then
+			followConn:Disconnect()
+			followConn = nil
+		end
+	end
+
+	local function syncNow()
+		local pos = Vector2.new(frame.AbsolutePosition.X, frame.AbsolutePosition.Y)
+		target = pos
+		current = pos
+	end
+
+	local function startFollow()
+		syncNow()
+		stopFollow()
+		followConn = RunService.RenderStepped:Connect(function(dt)
+			if not current or not target then
+				return
+			end
+			-- frame-rate independent exponential easing
+			local alpha = 1 - math.exp(-DRAG_FOLLOW * dt)
+			current = current:Lerp(target, alpha)
+			if (target - current).Magnitude < DRAG_SETTLE then
+				current = target
+			end
+			frame.Position = UDim2.fromOffset(current.X, current.Y)
+		end)
+	end
+
 	local function tryTap()
 		if not onTap then
 			return
 		end
-		local elapsed = os.clock() - beganAt
-		if moved > TAP_MAX_TRAVEL or elapsed > TAP_MAX_TIME then
+		if moved > TAP_MAX_TRAVEL or (os.clock() - beganAt) > TAP_MAX_TIME then
 			return
 		end
 		local now = os.clock()
@@ -225,34 +282,53 @@ local function makeDraggable(frame, handle, onTap)
 		dragging = true
 		moved = 0
 		beganAt = os.clock()
-		lastPos = flat(input)
-		startOffset = lastPos - Vector2.new(frame.AbsolutePosition.X, frame.AbsolutePosition.Y)
+		startPos = flat(input)
+		lastPos = startPos
+		startFollow()
+		if onGrabChange then
+			onGrabChange(true)
+		end
 	end)
 
 	track(handle.InputChanged, function(input)
-		if not dragging or not isMove(input) then
+		if not dragging or not isMove(input) or not target then
 			return
 		end
 		local pos = flat(input)
-		if lastPos then
-			local delta = (pos - lastPos).Magnitude
-			-- small deadzone: finger jitter must not turn a tap into a drag
-			if delta > 0.5 then
-				moved += delta
-			end
-		end
+		local delta = pos - lastPos
 		lastPos = pos
-		local target = clampToScreen(pos - startOffset, frame.AbsoluteSize)
-		frame.Position = UDim2.fromOffset(target.X, target.Y)
+		-- net displacement from the grab point: jitter cancels out, a real drag does not
+		moved = (pos - startPos).Magnitude
+		if delta.Magnitude > 0 then
+			target = clampToScreen(target + delta, frame.AbsoluteSize)
+		end
 	end)
 
-	track(handle.InputEnded, function(input)
-		if not isPress(input) or not dragging then
+	local function release()
+		if not dragging then
 			return
 		end
 		dragging = false
 		lastPos = nil
+		if onGrabChange then
+			onGrabChange(false)
+		end
+		if target then
+			target = clampToScreen(target, frame.AbsoluteSize)
+		end
 		tryTap()
+		-- let the easing settle, then stop paying for the render step
+		task.delay(DRAG_SETTLE + 0.12, function()
+			if not dragging then
+				stopFollow()
+			end
+		end)
+	end
+
+	track(handle.InputEnded, function(input)
+		if isPress(input) then
+			release()
+		end
 	end)
 
 	-- safety nets: if InputEnded was swallowed, these still deliver the tap.
@@ -269,6 +345,7 @@ local function makeDraggable(frame, handle, onTap)
 	end
 
 	return function()
+		stopFollow()
 		for _, conn in ipairs(conns) do
 			pcall(function()
 				conn:Disconnect()
@@ -305,13 +382,6 @@ local function resolveParent()
 
 	return playerGui, "gui"
 end
-
-local buildOk, buildErr = xpcall(function()
-	--
-end, function(err)
-	return err
-end)
-assert(buildOk, buildErr)
 
 local parentTarget, parentKind = resolveParent()
 
@@ -380,11 +450,11 @@ function Rayfield:CreateWindow(options)
 	local destroyed = false
 	local closeToken = 0
 
-	-- fit the window inside the screen (phones are narrow)
 	local view = viewportSize()
-	local winW = math.min(560, math.max(280, math.floor(view.X) - 24))
-	local winH = math.min(360, math.max(200, math.floor(view.Y) - 96))
-	local pillW = math.min(140, math.max(96, math.floor(view.X) - 40))
+	-- floor the width so the tab rail plus a usable panel still fit on a phone
+	local winW = math.min(560, math.max(300, math.floor(view.X) - 24))
+	local winH = math.min(360, math.max(220, math.floor(view.Y) - 96))
+	local pillW = math.min(140, math.max(100, math.floor(view.X) - 40))
 
 	-- floating pill: lives as long as the window, never destroyed by the X
 	local pill = create("TextButton", {
@@ -401,6 +471,7 @@ function Rayfield:CreateWindow(options)
 	})
 	round(pill, 10)
 	local pillStroke = outline(pill, Theme.Accent, 1, 0.4)
+	create("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12), Parent = pill })
 
 	create("TextLabel", {
 		Size = UDim2.fromScale(1, 1),
@@ -409,18 +480,11 @@ function Rayfield:CreateWindow(options)
 		Text = "\u{25C8}  Rayfield",
 		TextColor3 = Theme.Text,
 		TextSize = 14,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 		Active = false,
 		ZIndex = 501,
 		Parent = pill,
 	})
-	create("Frame", {
-		Size = UDim2.fromOffset(6, 6),
-		Position = UDim2.new(1, -14, 0, 10),
-		BackgroundColor3 = Theme.Accent,
-		BorderSizePixel = 0,
-		ZIndex = 501,
-		Parent = pill,
-	}, { create("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 
 	-- main window
 	local main = create("Frame", {
@@ -435,30 +499,23 @@ function Rayfield:CreateWindow(options)
 		Parent = screenGui,
 	})
 	round(main, 12)
-	outline(main, Theme.Border, 1)
+	local mainStroke = outline(main, Theme.Border, 1)
 
 	local scale = create("UIScale", { Scale = 0.92, Parent = main })
 
 	local header = create("Frame", {
-		Size = UDim2.new(1, 0, 0, 42),
+		Size = UDim2.new(1, 0, 0, 44),
 		BackgroundColor3 = Theme.Header,
 		BorderSizePixel = 0,
+		ClipsDescendants = true,
 		ZIndex = 101,
 		Parent = main,
 	})
 	round(header, 12)
-	create("Frame", {
-		Size = UDim2.new(1, 0, 0, 12),
-		Position = UDim2.new(0, 0, 1, -12),
-		BackgroundColor3 = Theme.Header,
-		BorderSizePixel = 0,
-		ZIndex = 101,
-		Parent = header,
-	})
 
 	local titleLabel = create("TextLabel", {
-		Size = UDim2.new(1, -96, 1, 0),
-		Position = UDim2.fromOffset(16, 0),
+		Size = UDim2.new(1, -128, 0, 18),
+		Position = UDim2.fromOffset(16, 7),
 		BackgroundTransparency = 1,
 		Font = FONT_BOLD,
 		Text = title,
@@ -471,15 +528,17 @@ function Rayfield:CreateWindow(options)
 		Parent = header,
 	})
 
-	create("TextLabel", {
-		Size = UDim2.new(1, -16, 1, 0),
-		Position = UDim2.fromOffset(16, 0),
+	-- subtitle keeps its own box so it can never run under the close button
+	local subtitleLabel = create("TextLabel", {
+		Size = UDim2.new(1, -128, 0, 14),
+		Position = UDim2.fromOffset(16, 24),
 		BackgroundTransparency = 1,
 		Font = FONT,
 		Text = subtitle,
 		TextColor3 = Theme.Muted,
 		TextSize = 12,
-		TextXAlignment = Enum.TextXAlignment.Right,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextXAlignment = Enum.TextXAlignment.Left,
 		Active = false,
 		ZIndex = 102,
 		Parent = header,
@@ -499,7 +558,7 @@ function Rayfield:CreateWindow(options)
 	local closeButton = create("TextButton", {
 		Name = "CloseButton",
 		Size = UDim2.fromOffset(30, 30),
-		Position = UDim2.new(1, -38, 0, 6),
+		Position = UDim2.new(1, -38, 0, 7),
 		BackgroundColor3 = Theme.Surface,
 		BorderSizePixel = 0,
 		AutoButtonColor = false,
@@ -512,22 +571,26 @@ function Rayfield:CreateWindow(options)
 		Parent = header,
 	})
 	round(closeButton, 8)
+	local hoverInfo = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 	closeButton.MouseEnter:Connect(function()
-		closeButton.BackgroundColor3 = Theme.Danger
-		closeButton.TextColor3 = Theme.Text
+		fade(closeButton, hoverInfo, Theme.Danger)
+		TweenService:Create(closeButton, hoverInfo, { TextColor3 = Theme.Text }):Play()
 	end)
 	closeButton.MouseLeave:Connect(function()
-		closeButton.BackgroundColor3 = Theme.Surface
-		closeButton.TextColor3 = Theme.Muted
+		fade(closeButton, hoverInfo, Theme.Surface)
+		TweenService:Create(closeButton, hoverInfo, { TextColor3 = Theme.Muted }):Play()
 	end)
-  	-- tabs: rail on wide screens, kept narrow on phones
-	local railW = math.min(140, math.max(96, math.floor(winW * 0.28)))
+
+
+		-- tabs: rail on wide screens, kept narrow on phones
+	local railW = math.min(148, math.max(92, math.floor(winW * 0.3)))
 
 	local tabBar = create("ScrollingFrame", {
-		Size = UDim2.new(0, railW, 1, -54),
+		Size = UDim2.new(0, railW, 1, -56),
 		Position = UDim2.fromOffset(8, 50),
 		BackgroundColor3 = Theme.Header,
 		BorderSizePixel = 0,
+		ClipsDescendants = true,
 		ScrollBarThickness = 3,
 		ScrollBarImageColor3 = Theme.Border,
 		CanvasSize = UDim2.new(),
@@ -538,35 +601,58 @@ function Rayfield:CreateWindow(options)
 	}, {
 		create("UICorner", { CornerRadius = UDim.new(0, 10) }),
 		create("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }),
-		create("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6) }),
+		create("UIPadding", {
+			PaddingTop = UDim.new(0, 6),
+			PaddingBottom = UDim.new(0, 8),
+			PaddingLeft = UDim.new(0, 4),
+			PaddingRight = UDim.new(0, 7),
+		}),
 	})
 	tabBar.UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 
 	local content = create("Frame", {
-		Size = UDim2.new(1, -(railW + 20), 1, -54),
+		Size = UDim2.new(1, -(railW + 20), 1, -56),
 		Position = UDim2.fromOffset(railW + 12, 50),
 		BackgroundColor3 = Theme.Surface,
 		BorderSizePixel = 0,
+		-- clip to the rounded panel so no row can bleed over its edge
+		ClipsDescendants = true,
 		ZIndex = 101,
 		Parent = main,
 	})
 	round(content, 10)
 
+	-- keep the layout correct when the viewport changes or the device rotates
+	local winW, winH = winW, winH
+	local function applyMetrics()
+		local v = viewportSize()
+		winW = math.min(560, math.max(300, math.floor(v.X) - 24))
+		winH = math.min(360, math.max(220, math.floor(v.Y) - 96))
+		railW = math.min(148, math.max(92, math.floor(winW * 0.3)))
+		main.Size = UDim2.fromOffset(winW, winH)
+		tabBar.Size = UDim2.new(0, railW, 1, -56)
+		content.Position = UDim2.fromOffset(railW + 12, 50)
+		content.Size = UDim2.new(1, -(railW + 20), 1, -56)
+	end
+
 	local pages = {}
 	local order = 0
 	local activeTabButton
+	local tabInfo = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+	local pushInfo = TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 
 	local function setTab(tabButton)
 		if activeTabButton == tabButton then
 			return
 		end
 		if activeTabButton then
-			activeTabButton.BackgroundColor3 = Theme.Header
-			activeTabButton.TextColor3 = Theme.Muted
+			fade(activeTabButton, tabInfo, Theme.Header)
+			TweenService:Create(activeTabButton, tabInfo, { TextColor3 = Theme.Muted }):Play()
 		end
 		activeTabButton = tabButton
-		tabButton.BackgroundColor3 = Theme.Surface
-		tabButton.TextColor3 = Theme.Text
+		fade(tabButton, tabInfo, Theme.Surface)
+		TweenService:Create(tabButton, tabInfo, { TextColor3 = Theme.Text }):Play()
 		for id, page in pairs(pages) do
 			page.Visible = id == tabButton
 		end
@@ -578,14 +664,26 @@ function Rayfield:CreateWindow(options)
 			return
 		end
 		closeToken += 1
-		pillStroke.Transparency = 0.75
+		applyMetrics()
+
+		-- only reposition when the window is actually outside the screen
+		local fresh = viewportSize()
 		local pos = Vector2.new(main.AbsolutePosition.X, main.AbsolutePosition.Y)
-		pos = clampToScreen(pos, main.AbsoluteSize)
+		if pos.X < 0 or pos.Y < 0 then
+			pos = Vector2.new(math.floor((fresh.X - winW) / 2), math.floor((fresh.Y - winH) / 2))
+		end
+		pos = clampToScreen(pos, Vector2.new(winW, winH))
 		main.Position = UDim2.fromOffset(pos.X, pos.Y)
+
 		main.Visible = true
-		scale.Scale = 0.92
-		TweenService:Create(scale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		scale.Scale = 0.94
+		mainStroke.Transparency = 1
+		pillStroke.Transparency = 0.8
+		TweenService:Create(scale, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
 			Scale = 1,
+		}):Play()
+		TweenService:Create(mainStroke, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Transparency = 0,
 		}):Play()
 	end
 
@@ -596,9 +694,10 @@ function Rayfield:CreateWindow(options)
 		closeToken += 1
 		local token = closeToken
 		pillStroke.Transparency = 0.4
-		local tween = TweenService:Create(scale, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-			Scale = 0.92,
+		local tween = TweenService:Create(scale, TweenInfo.new(0.16, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {
+			Scale = 0.95,
 		})
+		TweenService:Create(mainStroke, TweenInfo.new(0.16), { Transparency = 1 }):Play()
 		tween.Completed:Once(function()
 			if token == closeToken and main.Visible then
 				main.Visible = false
@@ -617,9 +716,23 @@ function Rayfield:CreateWindow(options)
 
 	closeButton.MouseButton1Click:Connect(close)
 
+	-- grab feedback: the stroke brightens while held, nothing moves by itself
+	local function pillGrab(held)
+		TweenService:Create(pillStroke, TweenInfo.new(0.15), {
+			Transparency = held and 0.1 or 0.4,
+			Thickness = held and 2 or 1,
+		}):Play()
+	end
+	local function windowGrab(held)
+		TweenService:Create(mainStroke, TweenInfo.new(0.15), {
+			Color = held and Theme.Accent or Theme.Border,
+			Transparency = held and 0.35 or 0,
+		}):Play()
+	end
+
 	-- the pill's tap comes from the drag distance only: one code path
-	local disconnectPill = makeDraggable(pill, pill, toggle)
-	local disconnectWindow = makeDraggable(main, dragArea)
+	local disconnectPill = makeDraggable(pill, pill, toggle, pillGrab)
+	local disconnectWindow = makeDraggable(main, dragArea, nil, windowGrab)
 
 	-- public API
 	window.Frame = main
@@ -629,11 +742,16 @@ function Rayfield:CreateWindow(options)
 		titleLabel.Text = title
 	end
 
+	function window:SetSubtitle(value)
+		subtitle = tostring(value)
+		subtitleLabel.Text = subtitle
+	end
+
 	function window:CreateTab(name)
 		order += 1
 		local orderIndex = order
 		local tabButton = create("TextButton", {
-			Size = UDim2.new(1, -12, 0, 30),
+			Size = UDim2.new(1, 0, 0, 32),
 			LayoutOrder = orderIndex,
 			BackgroundColor3 = Theme.Header,
 			BorderSizePixel = 0,
@@ -647,15 +765,18 @@ function Rayfield:CreateWindow(options)
 			Active = true,
 			ZIndex = 101,
 			Parent = tabBar,
-		}, { create("UICorner", { CornerRadius = UDim.new(0, 8) }) })
-		create("UIPadding", { PaddingLeft = UDim.new(0, 12), Parent = tabButton })
+		}, {
+			create("UICorner", { CornerRadius = UDim.new(0, 8) }),
+			create("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 6) }),
+		})
 
 		local page = create("ScrollingFrame", {
-			Size = UDim2.new(1, -16, 1, -16),
-			Position = UDim2.fromOffset(8, 8),
+			Size = UDim2.new(1, -18, 1, -18),
+			Position = UDim2.fromOffset(9, 9),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			Visible = false,
+			ClipsDescendants = true,
 			ScrollBarThickness = 3,
 			ScrollBarImageColor3 = Theme.Border,
 			CanvasSize = UDim2.new(),
@@ -665,6 +786,11 @@ function Rayfield:CreateWindow(options)
 			Parent = content,
 		}, {
 			create("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }),
+			create("UIPadding", {
+				PaddingTop = UDim.new(0, 2),
+				PaddingBottom = UDim.new(0, 14),
+				PaddingRight = UDim.new(0, 9),
+			}),
 		})
 		pages[tabButton] = page
 
@@ -685,7 +811,7 @@ function Rayfield:CreateWindow(options)
 
 		function tab:CreateSection(text)
 			local section = create("Frame", {
-				Size = UDim2.new(1, 0, 0, 24),
+				Size = UDim2.new(1, 0, 0, 22),
 				BackgroundTransparency = 1,
 				LayoutOrder = elementOrder(),
 				Parent = page,
@@ -697,6 +823,7 @@ function Rayfield:CreateWindow(options)
 				Text = string.upper(tostring(text)),
 				TextColor3 = Theme.Accent,
 				TextSize = 11,
+				TextTruncate = Enum.TextTruncate.AtEnd,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				Active = false,
 				Parent = section,
@@ -732,17 +859,24 @@ function Rayfield:CreateWindow(options)
 				Text = tostring(text),
 				TextColor3 = Theme.Text,
 				TextSize = 13,
+				TextTruncate = Enum.TextTruncate.AtEnd,
 				LayoutOrder = elementOrder(),
 				Active = true,
 				Parent = page,
 			})
 			round(button, 8)
 			outline(button, Theme.Border, 1, 0.4)
+			local info = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 			button.MouseEnter:Connect(function()
-				TweenService:Create(button, TweenInfo.new(0.12), { BackgroundColor3 = Theme.SurfaceHover }):Play()
+				fade(button, info, Theme.SurfaceHover)
 			end)
 			button.MouseLeave:Connect(function()
-				TweenService:Create(button, TweenInfo.new(0.12), { BackgroundColor3 = Theme.Header }):Play()
+				fade(button, info, Theme.Header)
+			end)
+			button.Activated:Connect(function()
+				local from = button.BackgroundColor3
+				button.BackgroundColor3 = Theme.AccentSoft
+				TweenService:Create(button, TweenInfo.new(0.22), { BackgroundColor3 = from }):Play()
 			end)
 			button.MouseButton1Click:Connect(function()
 				if callback then
@@ -763,7 +897,7 @@ function Rayfield:CreateWindow(options)
 			})
 			round(row, 8)
 			create("TextLabel", {
-				Size = UDim2.new(1, -60, 1, 0),
+				Size = UDim2.new(1, -62, 1, 0),
 				Position = UDim2.fromOffset(12, 0),
 				BackgroundTransparency = 1,
 				Font = FONT,
@@ -802,11 +936,16 @@ function Rayfield:CreateWindow(options)
 			})
 
 			local function apply(animate)
-				local info = TweenInfo.new(animate and 0.14 or 0, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-				TweenService:Create(backdrop, info, {
+				if not animate then
+					backdrop.BackgroundColor3 = state and Theme.Accent or Theme.SurfaceHover
+					knob.Position = state and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3)
+					return
+				end
+				TweenService:Create(backdrop, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 					BackgroundColor3 = state and Theme.Accent or Theme.SurfaceHover,
 				}):Play()
-				TweenService:Create(knob, info, {
+				-- small overshoot on the knob reads as a physical snap
+				TweenService:Create(knob, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
 					Position = state and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3),
 				}):Play()
 			end
@@ -861,7 +1000,7 @@ function Rayfield:CreateWindow(options)
 			round(row, 8)
 
 			create("TextLabel", {
-				Size = UDim2.new(1, -64, 0, 22),
+				Size = UDim2.new(1, -68, 0, 22),
 				Position = UDim2.fromOffset(12, 4),
 				BackgroundTransparency = 1,
 				Font = FONT,
@@ -917,10 +1056,11 @@ function Rayfield:CreateWindow(options)
 
 			local dragging = false
 			local api = {}
+			local render = TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 
-			local function render()
+			local function paint()
 				local alpha = (max > min) and ((value - min) / (max - min)) or 0
-				fill.Size = UDim2.fromScale(math.clamp(alpha, 0, 1), 1)
+				TweenService:Create(fill, render, { Size = UDim2.fromScale(math.clamp(alpha, 0, 1), 1) }):Play()
 				valueLabel.Text = tostring(value)
 			end
 
@@ -931,8 +1071,12 @@ function Rayfield:CreateWindow(options)
 				end
 				local alpha = math.clamp((positionX - track.AbsolutePosition.X) / width, 0, 1)
 				local raw = min + (max - min) * alpha
-				value = math.clamp(math.floor(raw / step + 0.5) * step, min, max)
-				render()
+				local next_value = math.clamp(math.floor(raw / step + 0.5) * step, min, max)
+				if next_value == value then
+					return
+				end
+				value = next_value
+				paint()
 				if callback then
 					callback(value)
 				end
@@ -955,11 +1099,11 @@ function Rayfield:CreateWindow(options)
 				end
 			end)
 
-			render()
+			paint()
 
 			function api.Set(v, fire)
 				value = math.clamp(tonumber(v) or min, min, max)
-				render()
+				paint()
 				if fire and callback then
 					task.spawn(callback, value)
 				end
@@ -1020,12 +1164,10 @@ function Rayfield:CreateWindow(options)
 			end
 
 			box.Focused:Connect(function()
-				stroke.Color = Theme.Accent
-				stroke.Transparency = 0
+				TweenService:Create(stroke, TweenInfo.new(0.15), { Color = Theme.Accent, Transparency = 0 }):Play()
 			end)
 			box.FocusLost:Connect(function(enterPressed)
-				stroke.Color = Theme.Border
-				stroke.Transparency = 0.4
+				TweenService:Create(stroke, TweenInfo.new(0.15), { Color = Theme.Border, Transparency = 0.4 }):Play()
 				if enterPressed then
 					submit()
 				end
