@@ -1,5 +1,6 @@
 -- RedzUI.lua - mobile + PC
--- Icon toggles the window. Offset-only coords, delta drag, no teleport.
+-- Icon opens the window, X hides it. Offsets only, delta drag, no drift.
+-- Shape: header + search + horizontal tile strip + content. No side rail.
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -36,16 +37,16 @@ if not playerGui then
 end
 
 local Theme = {
-	Bg = Color3.fromRGB(18, 18, 23),
-	Header = Color3.fromRGB(25, 25, 32),
-	Row = Color3.fromRGB(30, 30, 38),
-	RowOn = Color3.fromRGB(42, 42, 54),
-	Line = Color3.fromRGB(52, 52, 66),
-	Accent = Color3.fromRGB(138, 105, 255),
-	AccentDim = Color3.fromRGB(74, 58, 138),
-	Text = Color3.fromRGB(236, 236, 246),
-	Muted = Color3.fromRGB(150, 150, 168),
-	Red = Color3.fromRGB(230, 78, 92),
+	Bg = Color3.fromRGB(13, 13, 16),
+	Panel = Color3.fromRGB(19, 19, 24),
+	Field = Color3.fromRGB(27, 27, 33),
+	FieldOn = Color3.fromRGB(35, 35, 43),
+	Line = Color3.fromRGB(45, 45, 55),
+	Accent = Color3.fromRGB(126, 118, 255),
+	AccentDim = Color3.fromRGB(62, 57, 128),
+	Text = Color3.fromRGB(238, 238, 248),
+	Muted = Color3.fromRGB(148, 148, 166),
+	Red = Color3.fromRGB(228, 76, 90),
 }
 
 local FONT = Enum.Font.GothamMedium
@@ -98,12 +99,10 @@ local function viewport()
 	return Vector2.new(1280, 720)
 end
 
--- clamp in offset space: frame size is offset-only, so this is exact
 local function limitOf(frame)
 	local v = viewport()
-	local w = frame.Size.X.Offset
-	local h = frame.Size.Y.Offset
-	return math.max(0, v.X - w), math.max(0, v.Y - h)
+	return math.max(0, v.X - frame.Size.X.Offset),
+		math.max(0, v.Y - frame.Size.Y.Offset)
 end
 
 local function isPress(i)
@@ -116,8 +115,7 @@ local function isMove(i)
 		or i.UserInputType == Enum.UserInputType.Touch
 end
 
--- Position offsets are the truth. Nothing is read from AbsolutePosition,
--- so GUI inset and parent space can never shift the frame.
+-- offsets are the truth: AbsolutePosition is never read for placement
 local function draggable(frame, handle, onTap, onHold)
 	local conns = {}
 	local down = false
@@ -243,18 +241,19 @@ function Redz:Window(opts)
 	local destroyed = false
 	local serial = 0
 	local vis = false
+	local small = false
 	local winPos
+	local fullH
 
 	local v = viewport()
-	local WW = math.min(520, math.max(300, math.floor(v.X) - 28))
-	local WH = math.min(340, math.max(240, math.floor(v.Y) - 110))
+	local WW = math.min(460, math.max(300, math.floor(v.X) - 28))
+	local WH = math.min(400, math.max(260, math.floor(v.Y) - 96))
 
-	-- icon: round, offset-only position from the start
 	local icon = create("TextButton", {
 		Name = "Icon",
-		Size = UDim2.fromOffset(52, 52),
-		Position = UDim2.fromOffset(18, math.floor(v.Y / 2) - 26),
-		BackgroundColor3 = Theme.Header,
+		Size = UDim2.fromOffset(50, 50),
+		Position = UDim2.fromOffset(16, math.floor(v.Y / 2) - 25),
+		BackgroundColor3 = Theme.Panel,
 		BorderSizePixel = 0,
 		AutoButtonColor = false,
 		Text = "",
@@ -262,8 +261,8 @@ function Redz:Window(opts)
 		ZIndex = 400,
 		Parent = screen,
 	})
-	round(icon, 26)
-	local iconLine = stroke(icon, Theme.Accent, 1.5, 0.25)
+	round(icon, 25)
+	local iconLine = stroke(icon, Theme.Accent, 1.5, 0.2)
 
 	create("TextLabel", {
 		Size = UDim2.fromScale(1, 1),
@@ -271,7 +270,7 @@ function Redz:Window(opts)
 		Font = FONT_BOLD,
 		Text = "R",
 		TextColor3 = Theme.Accent,
-		TextSize = 22,
+		TextSize = 21,
 		Active = false,
 		ZIndex = 401,
 		Parent = icon,
@@ -293,83 +292,130 @@ function Redz:Window(opts)
 
 	local sc = create("UIScale", { Scale = 0.9, Parent = main })
 
-	local bar = create("Frame", {
-		Size = UDim2.new(1, 0, 0, 46),
-		BackgroundColor3 = Theme.Header,
+	local head = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 44),
+		BackgroundColor3 = Theme.Panel,
 		BorderSizePixel = 0,
 		ClipsDescendants = true,
 		ZIndex = 201,
 		Parent = main,
 	})
-	round(bar, 14)
+	round(head, 14)
 
-	local nameLabel = create("TextLabel", {
-		Size = UDim2.new(1, -110, 1, 0),
+	create("TextLabel", {
+		Size = UDim2.new(1, -108, 1, 0),
 		Position = UDim2.fromOffset(16, 0),
 		BackgroundTransparency = 1,
 		Font = FONT_BOLD,
 		Text = opts.Title or "Redz Hub",
 		TextColor3 = Theme.Text,
-		TextSize = 15,
+		TextSize = 14,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Active = false,
 		ZIndex = 202,
-		Parent = bar,
+		Parent = head,
 	})
 
 	local grip = create("TextButton", {
-		Size = UDim2.new(1, -54, 1, 0),
+		Size = UDim2.new(1, -96, 1, 0),
 		BackgroundTransparency = 1,
 		Text = "",
 		AutoButtonColor = false,
 		Active = true,
 		ZIndex = 201,
-		Parent = bar,
+		Parent = head,
 	})
 
-	local shut = create("TextButton", {
-		Size = UDim2.fromOffset(30, 30),
-		Position = UDim2.new(1, -38, 0, 8),
-		BackgroundColor3 = Theme.Row,
-		BorderSizePixel = 0,
-		AutoButtonColor = false,
-		Font = FONT_BOLD,
-		Text = "X",
-		TextColor3 = Theme.Muted,
-		TextSize = 13,
-		Active = true,
-		ZIndex = 203,
-		Parent = bar,
-	})
-	round(shut, 8)
-	shut.MouseEnter:Connect(function()
-		tw(shut, 0.12, { BackgroundColor3 = Theme.Red })
-		tw(shut, 0.12, { TextColor3 = Theme.Text })
-	end)
-	shut.MouseLeave:Connect(function()
-		tw(shut, 0.12, { BackgroundColor3 = Theme.Row })
-		tw(shut, 0.12, { TextColor3 = Theme.Muted })
-	end)
-		local railW = math.min(140, math.max(88, math.floor(WW * 0.3)))
-
-	local function applySize()
-		local v2 = viewport()
-		local w = math.min(520, math.max(300, math.floor(v2.X) - 28))
-		local h = math.min(340, math.max(240, math.floor(v2.Y) - 110))
-		if w == WW and h == WH then return end
-		WW, WH = w, h
-		railW = math.min(140, math.max(88, math.floor(WW * 0.3)))
-		main.Size = UDim2.fromOffset(WW, WH)
-		rail.Size = UDim2.new(0, railW, 1, -56)
-		body.Position = UDim2.fromOffset(railW + 12, 50)
-		body.Size = UDim2.new(1, -(railW + 20), 1, -56)
+	local function headBtn(text, xPos)
+		local b = create("TextButton", {
+			Size = UDim2.fromOffset(28, 28),
+			Position = UDim2.new(1, xPos, 0, 8),
+			BackgroundColor3 = Theme.Field,
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Font = FONT_BOLD,
+			Text = text,
+			TextColor3 = Theme.Muted,
+			TextSize = 13,
+			Active = true,
+			ZIndex = 203,
+			Parent = head,
+		})
+		round(b, 7)
+		return b
 	end
 
-	local rail = create("ScrollingFrame", {
-		Size = UDim2.new(0, railW, 1, -56),
-		Position = UDim2.fromOffset(8, 50),
-		BackgroundColor3 = Theme.Header,
+	local mini = headBtn("-", -70)
+	local shut = headBtn("X", -36)
+
+	shut.MouseEnter:Connect(function()
+		tw(shut, 0.12, { BackgroundColor3 = Theme.Red, TextColor3 = Theme.Text })
+	end)
+	shut.MouseLeave:Connect(function()
+		tw(shut, 0.12, { BackgroundColor3 = Theme.Field, TextColor3 = Theme.Muted })
+	end)
+
+	-- search sits under the header, Redz style
+	local searchWrap = create("Frame", {
+		Size = UDim2.new(1, -24, 0, 32),
+		Position = UDim2.fromOffset(12, 50),
+		BackgroundColor3 = Theme.Field,
+		BorderSizePixel = 0,
+		ZIndex = 201,
+		Parent = main,
+	})
+	round(searchWrap, 8)
+	local searchLine = stroke(searchWrap, Theme.Line, 1, 0.5)
+	create("UIPadding", { PaddingLeft = UDim.new(0, 10), Parent = searchWrap })
+
+	local search = create("TextBox", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Font = FONT,
+		PlaceholderText = "Search...",
+		PlaceholderColor3 = Theme.Muted,
+		Text = "",
+		TextColor3 = Theme.Text,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ClearTextOnFocus = false,
+		Active = true,
+		ZIndex = 202,
+		Parent = searchWrap,
+	})
+
+	search.Focused:Connect(function()
+		tw(searchLine, 0.14, { Color = Theme.Accent, Transparency = 0 })
+	end)
+	search.FocusLost:Connect(function()
+		tw(searchLine, 0.14, { Color = Theme.Line, Transparency = 0.5 })
+	end)
+
+		local rail = create("ScrollingFrame", {
+		Size = UDim2.new(1, -24, 0, 54),
+		Position = UDim2.fromOffset(12, 88),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+		ScrollBarThickness = 0,
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.X,
+		ScrollingDirection = Enum.ScrollingDirection.X,
+		ZIndex = 201,
+		Parent = main,
+	}, {
+		create("UIListLayout", {
+			Padding = UDim.new(0, 6),
+			FillDirection = Enum.FillDirection.Horizontal,
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}),
+	})
+
+	local body = create("ScrollingFrame", {
+		Size = UDim2.new(1, -24, 1, -156),
+		Position = UDim2.fromOffset(12, 148),
+		BackgroundColor3 = Theme.Panel,
 		BorderSizePixel = 0,
 		ClipsDescendants = true,
 		ScrollBarThickness = 3,
@@ -382,45 +428,75 @@ function Redz:Window(opts)
 	}, {
 		create("UICorner", { CornerRadius = UDim.new(0, 10) }),
 		create("UIListLayout", {
-			Padding = UDim.new(0, 4),
+			Padding = UDim.new(0, 6),
 			SortOrder = Enum.SortOrder.LayoutOrder,
 		}),
 		create("UIPadding", {
-			PaddingTop = UDim.new(0, 6),
-			PaddingBottom = UDim.new(0, 8),
-			PaddingLeft = UDim.new(0, 4),
-			PaddingRight = UDim.new(0, 7),
+			PaddingTop = UDim.new(0, 10),
+			PaddingLeft = UDim.new(0, 10),
+			PaddingRight = UDim.new(0, 10),
+			PaddingBottom = UDim.new(0, 14),
 		}),
 	})
-	rail.UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-
-	local body = create("Frame", {
-		Size = UDim2.new(1, -(railW + 20), 1, -56),
-		Position = UDim2.fromOffset(railW + 12, 50),
-		BackgroundColor3 = Theme.Row,
-		BorderSizePixel = 0,
-		ClipsDescendants = true,
-		ZIndex = 201,
-		Parent = main,
-	})
-	round(body, 10)
 
 	local pages = {}
+	local tiles = {}
+	local rows = {}
 	local n = 0
 	local current
+	local query = ""
 
-	local function pick(btn)
-		if current == btn then return end
+	local function applySize()
+		local v2 = viewport()
+		local w = math.min(460, math.max(300, math.floor(v2.X) - 28))
+		local full = math.min(400, math.max(260, math.floor(v2.Y) - 96))
+		WW = w
+		fullH = full
+		WH = small and 96 or full
+		main.Size = UDim2.fromOffset(WW, WH)
+		body.Visible = not small
+		rail.Size = UDim2.new(1, -24, 0, 54)
+	end
+
+	local function pick(tile)
+		if current == tile then return end
 		if current then
-			tw(current, 0.14, { BackgroundColor3 = Theme.Header })
-			tw(current, 0.14, { TextColor3 = Theme.Muted })
+			tw(current, 0.14, { BackgroundColor3 = Theme.Field })
 		end
-		current = btn
-		tw(btn, 0.14, { BackgroundColor3 = Theme.Row })
-		tw(btn, 0.14, { TextColor3 = Theme.Text })
+		current = tile
+		tw(tile, 0.14, { BackgroundColor3 = Theme.AccentDim })
 		for id, p in pairs(pages) do
-			p.Visible = id == btn
+			p.Visible = id == tile
 		end
+		body.CanvasPosition = Vector2.new()
+	end
+
+	local function filter()
+		local q = query
+		for _, row in ipairs(rows) do
+			if q == "" then
+				row.Frame.Visible = true
+			else
+				row.Frame.Visible = string.find(
+					string.lower(row.Text), q, 1, true
+				) ~= nil
+			end
+		end
+	end
+
+	search:GetPropertyChangedSignal("Text"):Connect(function()
+		query = string.lower(search.Text)
+		filter()
+	end)
+
+	local function clampWin()
+		local v2 = viewport()
+		local limX = math.max(0, v2.X - WW)
+		local limY = math.max(0, v2.Y - WH)
+		winPos = Vector2.new(
+			math.clamp(winPos.X, 0, limX),
+			math.clamp(winPos.Y, 0, limY)
+		)
 	end
 
 	local function show()
@@ -429,23 +505,24 @@ function Redz:Window(opts)
 		serial += 1
 		applySize()
 
-		local size = Vector2.new(WW, WH)
 		if not winPos then
 			local v2 = viewport()
-			winPos = Vector2.new(math.floor((v2.X - WW) / 2),
-				math.floor((v2.Y - WH) / 2))
+			winPos = Vector2.new(
+				math.floor((v2.X - WW) / 2),
+				math.floor((v2.Y - WH) / 2)
+			)
 		end
-		local limX = math.max(0, viewport().X - WW)
-		local limY = math.max(0, viewport().Y - WH)
-		winPos = Vector2.new(math.clamp(winPos.X, 0, limX), math.clamp(winPos.Y, 0, limY))
-		main.Position = UDim2.fromOffset(math.floor(winPos.X), math.floor(winPos.Y))
+		clampWin()
+		main.Position = UDim2.fromOffset(
+			math.floor(winPos.X), math.floor(winPos.Y)
+		)
 
 		main.Visible = true
 		sc.Scale = 0.9
 		mainLine.Transparency = 1
-		iconLine.Transparency = 0.65
-		tw(sc, 0.26, { Scale = 1 }, Enum.EasingStyle.Back)
-		tw(mainLine, 0.24, { Transparency = 0 })
+		iconLine.Transparency = 0.6
+		tw(sc, 0.24, { Scale = 1 }, Enum.EasingStyle.Back)
+		tw(mainLine, 0.22, { Transparency = 0 })
 	end
 
 	local function hide()
@@ -453,8 +530,9 @@ function Redz:Window(opts)
 		vis = false
 		serial += 1
 		local mine = serial
-		iconLine.Transparency = 0.25
-		tw(sc, 0.15, { Scale = 0.92 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+		iconLine.Transparency = 0.2
+		tw(sc, 0.15, { Scale = 0.92 }, Enum.EasingStyle.Quad,
+			Enum.EasingDirection.In)
 		tw(mainLine, 0.15, { Transparency = 1 })
 		task.delay(0.16, function()
 			if mine == serial and not vis then
@@ -469,88 +547,105 @@ function Redz:Window(opts)
 
 	shut.MouseButton1Click:Connect(hide)
 
+	mini.MouseButton1Click:Connect(function()
+		small = not small
+		applySize()
+		if winPos then
+			clampWin()
+			main.Position = UDim2.fromOffset(
+				math.floor(winPos.X), math.floor(winPos.Y)
+			)
+		end
+	end)
+
 	local function iconHold(on)
 		tw(iconLine, 0.14, {
-			Transparency = on and 0 or 0.25,
+			Transparency = on and 0 or 0.2,
 			Thickness = on and 2.5 or 1.5,
 		})
-		tw(icon, 0.14, { BackgroundColor3 = on and Theme.RowOn or Theme.Header })
-	end
-
-	local function gripHold(on)
-		tw(mainLine, 0.14, {
-			Color = on and Theme.Accent or Theme.Line,
-			Transparency = on and 0.4 or 0,
-		})
+		tw(icon, 0.14, { BackgroundColor3 = on and Theme.FieldOn or Theme.Panel })
 	end
 
 	local stopIcon = draggable(icon, icon, flip, iconHold)
 	local stopGrip = draggable(main, grip, nil, function(on)
 		if not on then
-			winPos = Vector2.new(main.Position.X.Offset, main.Position.Y.Offset)
+			winPos = Vector2.new(
+				main.Position.X.Offset, main.Position.Y.Offset
+			)
 		end
-		gripHold(on)
+		tw(mainLine, 0.14, {
+			Color = on and Theme.Accent or Theme.Line,
+			Transparency = on and 0.4 or 0,
+		})
 	end)
 
 	win.Gui = main
 
 	function win:SetTitle(t)
-		nameLabel.Text = tostring(t)
+		local label = head:FindFirstChildOfClass("TextLabel")
+		if label then label.Text = tostring(t) end
 	end
 
 	function win:CreateTab(name)
 		n += 1
-		local btn = create("TextButton", {
-			Size = UDim2.new(1, 0, 0, 32),
+		local tile = create("TextButton", {
+			Size = UDim2.fromOffset(70, 54),
 			LayoutOrder = n,
-			BackgroundColor3 = Theme.Header,
+			BackgroundColor3 = Theme.Field,
 			BorderSizePixel = 0,
 			AutoButtonColor = false,
-			Font = FONT,
-			Text = tostring(name),
-			TextColor3 = Theme.Muted,
-			TextSize = 13,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			TextXAlignment = Enum.TextXAlignment.Left,
+			Text = "",
 			Active = true,
 			ZIndex = 201,
 			Parent = rail,
-		}, {
-			create("UICorner", { CornerRadius = UDim.new(0, 8) }),
-			create("UIPadding", {
-				PaddingLeft = UDim.new(0, 10),
-				PaddingRight = UDim.new(0, 6),
-			}),
+		})
+		round(tile, 8)
+
+		create("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 24),
+			Position = UDim2.fromOffset(0, 6),
+			BackgroundTransparency = 1,
+			Font = FONT_BOLD,
+			Text = string.upper(string.sub(tostring(name), 1, 1)),
+			TextColor3 = Theme.Accent,
+			TextSize = 15,
+			Active = false,
+			ZIndex = 202,
+			Parent = tile,
 		})
 
-		local page = create("ScrollingFrame", {
-			Size = UDim2.new(1, -18, 1, -18),
-			Position = UDim2.fromOffset(9, 9),
+		create("TextLabel", {
+			Size = UDim2.new(1, -6, 0, 16),
+			Position = UDim2.fromOffset(3, 30),
+			BackgroundTransparency = 1,
+			Font = FONT,
+			Text = tostring(name),
+			TextColor3 = Theme.Muted,
+			TextSize = 10,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Active = false,
+			ZIndex = 202,
+			Parent = tile,
+		})
+
+		local page = create("Frame", {
+			Size = UDim2.new(1, 0, 0, 0),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			Visible = false,
-			ClipsDescendants = true,
-			ScrollBarThickness = 3,
-			ScrollBarImageColor3 = Theme.Line,
-			CanvasSize = UDim2.new(),
-			AutomaticCanvasSize = Enum.AutomaticSize.Y,
-			ScrollingDirection = Enum.ScrollingDirection.Y,
+			AutomaticSize = Enum.AutomaticSize.Y,
 			ZIndex = 201,
 			Parent = body,
 		}, {
 			create("UIListLayout", {
-				Padding = UDim.new(0, 8),
+				Padding = UDim.new(0, 6),
 				SortOrder = Enum.SortOrder.LayoutOrder,
 			}),
-			create("UIPadding", {
-				PaddingTop = UDim.new(0, 2),
-				PaddingBottom = UDim.new(0, 14),
-				PaddingRight = UDim.new(0, 9),
-			}),
 		})
-		pages[btn] = page
-		btn.MouseButton1Click:Connect(function() pick(btn) end)
-		if not current then pick(btn) end
+		pages[tile] = page
+		tiles[tile] = true
+		tile.MouseButton1Click:Connect(function() pick(tile) end)
+		if not current then pick(tile) end
 
 		local tab = {}
 		local function nextOrder()
@@ -558,9 +653,18 @@ function Redz:Window(opts)
 			return n
 		end
 
+		local function register(frame, text)
+			rows[#rows + 1] = { Frame = frame, Text = string.lower(text) }
+			if query ~= "" then
+				frame.Visible = string.find(
+					string.lower(text), query, 1, true
+				) ~= nil
+			end
+		end
+
 		function tab:Section(text)
 			local row = create("Frame", {
-				Size = UDim2.new(1, 0, 0, 20),
+				Size = UDim2.new(1, 0, 0, 18),
 				BackgroundTransparency = 1,
 				LayoutOrder = nextOrder(),
 				Parent = page,
@@ -572,7 +676,6 @@ function Redz:Window(opts)
 				Text = string.upper(tostring(text)),
 				TextColor3 = Theme.Accent,
 				TextSize = 10,
-				TextTruncate = Enum.TextTruncate.AtEnd,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				Active = false,
 				Parent = row,
@@ -581,8 +684,8 @@ function Redz:Window(opts)
 		end
 
 		function tab:Label(text)
-			return create("TextLabel", {
-				Size = UDim2.new(1, 0, 0, 18),
+			local row = create("TextLabel", {
+				Size = UDim2.new(1, 0, 0, 16),
 				BackgroundTransparency = 1,
 				Font = FONT,
 				Text = tostring(text),
@@ -596,61 +699,63 @@ function Redz:Window(opts)
 				Active = false,
 				Parent = page,
 			})
+			register(row, text)
+			return row
 		end
 
 		function tab:Button(text, fn)
 			local b = create("TextButton", {
-				Size = UDim2.new(1, 0, 0, 33),
-				BackgroundColor3 = Theme.Header,
+				Size = UDim2.new(1, 0, 0, 30),
+				BackgroundColor3 = Theme.Field,
 				BorderSizePixel = 0,
 				AutoButtonColor = false,
 				Font = FONT,
 				Text = tostring(text),
 				TextColor3 = Theme.Text,
-				TextSize = 13,
+				TextSize = 12,
 				TextTruncate = Enum.TextTruncate.AtEnd,
 				LayoutOrder = nextOrder(),
 				Active = true,
 				Parent = page,
 			})
-			round(b, 8)
-			stroke(b, Theme.Line, 1, 0.4)
+			round(b, 7)
 			b.MouseEnter:Connect(function()
-				tw(b, 0.12, { BackgroundColor3 = Theme.RowOn })
+				tw(b, 0.12, { BackgroundColor3 = Theme.FieldOn })
 			end)
 			b.MouseLeave:Connect(function()
-				tw(b, 0.12, { BackgroundColor3 = Theme.Header })
+				tw(b, 0.12, { BackgroundColor3 = Theme.Field })
 			end)
 			b.Activated:Connect(function()
 				tw(b, 0.1, { BackgroundColor3 = Theme.AccentDim })
 				task.delay(0.11, function()
-					tw(b, 0.18, { BackgroundColor3 = Theme.Header })
+					tw(b, 0.18, { BackgroundColor3 = Theme.Field })
 				end)
 			end)
 			b.MouseButton1Click:Connect(function()
 				if fn then task.spawn(fn) end
 			end)
+			register(b, text)
 			return b
 		end
 
 		function tab:Toggle(text, on, fn)
 			local state = on and true or false
 			local row = create("Frame", {
-				Size = UDim2.new(1, 0, 0, 33),
-				BackgroundColor3 = Theme.Header,
+				Size = UDim2.new(1, 0, 0, 30),
+				BackgroundColor3 = Theme.Field,
 				BorderSizePixel = 0,
 				LayoutOrder = nextOrder(),
 				Parent = page,
 			})
-			round(row, 8)
+			round(row, 7)
 			create("TextLabel", {
-				Size = UDim2.new(1, -62, 1, 0),
-				Position = UDim2.fromOffset(12, 0),
+				Size = UDim2.new(1, -58, 1, 0),
+				Position = UDim2.fromOffset(10, 0),
 				BackgroundTransparency = 1,
 				Font = FONT,
 				Text = tostring(text),
 				TextColor3 = Theme.Text,
-				TextSize = 13,
+				TextSize = 12,
 				TextTruncate = Enum.TextTruncate.AtEnd,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				Active = false,
@@ -658,15 +763,15 @@ function Redz:Window(opts)
 			})
 
 			local pill = create("Frame", {
-				Size = UDim2.fromOffset(38, 20),
-				Position = UDim2.new(1, -50, 0.5, -10),
-				BackgroundColor3 = Theme.RowOn,
+				Size = UDim2.fromOffset(34, 18),
+				Position = UDim2.new(1, -44, 0.5, -9),
+				BackgroundColor3 = Theme.FieldOn,
 				BorderSizePixel = 0,
 				Parent = row,
 			}, { create("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 
 			local dot = create("Frame", {
-				Size = UDim2.fromOffset(14, 14),
+				Size = UDim2.fromOffset(12, 12),
 				Position = UDim2.fromOffset(3, 3),
 				BackgroundColor3 = Theme.Text,
 				BorderSizePixel = 0,
@@ -682,14 +787,14 @@ function Redz:Window(opts)
 			})
 
 			local function draw(anim)
-				local x = state and 21 or 3
+				local x = state and 19 or 3
 				if not anim then
-					pill.BackgroundColor3 = state and Theme.Accent or Theme.RowOn
+					pill.BackgroundColor3 = state and Theme.Accent or Theme.FieldOn
 					dot.Position = UDim2.fromOffset(x, 3)
 					return
 				end
 				tw(pill, 0.18, {
-					BackgroundColor3 = state and Theme.Accent or Theme.RowOn,
+					BackgroundColor3 = state and Theme.Accent or Theme.FieldOn,
 				})
 				tw(dot, 0.2, { Position = UDim2.fromOffset(x, 3) },
 					Enum.EasingStyle.Back)
@@ -715,34 +820,35 @@ function Redz:Window(opts)
 				hit.Set(not state, true)
 			end)
 
+			register(row, text)
 			return hit
 		end
 
-		function tab:Slider(text, min, max, def, step, fn)
-			min = tonumber(min) or 0
-			max = tonumber(max) or 100
-			if max <= min then max = min + 1 end
+		function tab:Slider(text, minV, maxV, def, step, fn)
+			minV = tonumber(minV) or 0
+			maxV = tonumber(maxV) or 100
+			if maxV <= minV then maxV = minV + 1 end
 			step = tonumber(step) or 1
-			if step <= 0 then step = (max - min) / 100 end
-			local val = math.clamp(tonumber(def) or min, min, max)
+			if step <= 0 then step = (maxV - minV) / 100 end
+			local val = math.clamp(tonumber(def) or minV, minV, maxV)
 
 			local row = create("Frame", {
-				Size = UDim2.new(1, 0, 0, 48),
-				BackgroundColor3 = Theme.Header,
+				Size = UDim2.new(1, 0, 0, 44),
+				BackgroundColor3 = Theme.Field,
 				BorderSizePixel = 0,
 				LayoutOrder = nextOrder(),
 				Parent = page,
 			})
-			round(row, 8)
+			round(row, 7)
 
 			create("TextLabel", {
-				Size = UDim2.new(1, -68, 0, 22),
-				Position = UDim2.fromOffset(12, 4),
+				Size = UDim2.new(1, -60, 0, 20),
+				Position = UDim2.fromOffset(10, 3),
 				BackgroundTransparency = 1,
 				Font = FONT,
 				Text = tostring(text),
 				TextColor3 = Theme.Text,
-				TextSize = 13,
+				TextSize = 12,
 				TextTruncate = Enum.TextTruncate.AtEnd,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				Active = false,
@@ -750,21 +856,21 @@ function Redz:Window(opts)
 			})
 
 			local read = create("TextLabel", {
-				Size = UDim2.fromOffset(46, 22),
-				Position = UDim2.new(1, -58, 0, 4),
+				Size = UDim2.fromOffset(44, 20),
+				Position = UDim2.new(1, -52, 0, 3),
 				BackgroundTransparency = 1,
 				Font = FONT,
 				Text = tostring(val),
 				TextColor3 = Theme.Muted,
-				TextSize = 12,
+				TextSize = 11,
 				TextXAlignment = Enum.TextXAlignment.Right,
 				Active = false,
 				Parent = row,
 			})
 
 			local grab = create("TextButton", {
-				Size = UDim2.new(1, -24, 0, 22),
-				Position = UDim2.fromOffset(12, 25),
+				Size = UDim2.new(1, -20, 0, 20),
+				Position = UDim2.fromOffset(10, 22),
 				BackgroundTransparency = 1,
 				BorderSizePixel = 0,
 				Text = "",
@@ -774,13 +880,13 @@ function Redz:Window(opts)
 			})
 
 			local track = create("Frame", {
-				Size = UDim2.new(1, 0, 0, 5),
+				Size = UDim2.new(1, 0, 0, 4),
 				Position = UDim2.new(0, 0, 0.5, -2),
-				BackgroundColor3 = Theme.RowOn,
+				BackgroundColor3 = Theme.FieldOn,
 				BorderSizePixel = 0,
 				Parent = grab,
 			})
-			round(track, 3)
+			round(track, 2)
 
 			local fill = create("Frame", {
 				Size = UDim2.fromScale(0, 1),
@@ -793,7 +899,7 @@ function Redz:Window(opts)
 			local api = {}
 
 			local function draw(smooth)
-				local a = (max > min) and ((val - min) / (max - min)) or 0
+				local a = (maxV > minV) and ((val - minV) / (maxV - minV)) or 0
 				a = math.clamp(a, 0, 1)
 				if smooth then
 					tw(fill, 0.08, { Size = UDim2.fromScale(a, 1) })
@@ -807,8 +913,10 @@ function Redz:Window(opts)
 				local w = track.AbsoluteSize.X
 				if w <= 0 then return end
 				local a = math.clamp((x - track.AbsolutePosition.X) / w, 0, 1)
-				local raw = min + (max - min) * a
-				local nv = math.clamp(math.floor(raw / step + 0.5) * step, min, max)
+				local raw = minV + (maxV - minV) * a
+				local nv = math.clamp(
+					math.floor(raw / step + 0.5) * step, minV, maxV
+				)
 				if nv == val then return end
 				val = nv
 				draw(false)
@@ -831,7 +939,7 @@ function Redz:Window(opts)
 			draw(false)
 
 			function api.Set(v, fire)
-				val = math.clamp(tonumber(v) or min, min, max)
+				val = math.clamp(tonumber(v) or minV, minV, maxV)
 				draw(true)
 				if fire and fn then task.spawn(fn, val) end
 			end
@@ -840,32 +948,32 @@ function Redz:Window(opts)
 				return val
 			end
 
+			register(row, text)
 			return api
 		end
 
 		function tab:Input(placeholder, text, fn)
 			local row = create("Frame", {
-				Size = UDim2.new(1, 0, 0, 50),
+				Size = UDim2.new(1, 0, 0, 46),
 				BackgroundTransparency = 1,
 				LayoutOrder = nextOrder(),
 				Parent = page,
 			})
 			create("TextLabel", {
-				Size = UDim2.new(1, 0, 0, 18),
+				Size = UDim2.new(1, 0, 0, 16),
 				BackgroundTransparency = 1,
 				Font = FONT,
 				Text = tostring(text),
 				TextColor3 = Theme.Text,
-				TextSize = 12,
-				TextTruncate = Enum.TextTruncate.AtEnd,
+				TextSize = 11,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				Active = false,
 				Parent = row,
 			})
 			local box = create("TextBox", {
-				Size = UDim2.new(1, 0, 0, 27),
-				Position = UDim2.fromOffset(0, 19),
-				BackgroundColor3 = Theme.Header,
+				Size = UDim2.new(1, 0, 0, 26),
+				Position = UDim2.fromOffset(0, 18),
+				BackgroundColor3 = Theme.Field,
 				BorderSizePixel = 0,
 				Font = FONT,
 				PlaceholderText = tostring(placeholder),
@@ -878,9 +986,9 @@ function Redz:Window(opts)
 				Active = true,
 				Parent = row,
 			})
-			round(box, 8)
-			create("UIPadding", { PaddingLeft = UDim.new(0, 10), Parent = box })
-			local line = stroke(box, Theme.Line, 1, 0.4)
+			round(box, 7)
+			create("UIPadding", { PaddingLeft = UDim.new(0, 9), Parent = box })
+			local line = stroke(box, Theme.Line, 1, 0.45)
 
 			local function send()
 				if not fn then return end
@@ -892,7 +1000,7 @@ function Redz:Window(opts)
 				tw(line, 0.14, { Color = Theme.Accent, Transparency = 0 })
 			end)
 			box.FocusLost:Connect(function(enter)
-				tw(line, 0.14, { Color = Theme.Line, Transparency = 0.4 })
+				tw(line, 0.14, { Color = Theme.Line, Transparency = 0.45 })
 				if enter then send() end
 			end)
 			box:GetPropertyChangedSignal("Text"):Connect(function()
@@ -901,6 +1009,8 @@ function Redz:Window(opts)
 					send()
 				end
 			end)
+
+			register(row, text)
 			return box
 		end
 
@@ -928,7 +1038,7 @@ local ok, err = xpcall(function()
 
 	local home = ui:CreateTab("Home")
 	home:Section("Main")
-	home:Label("Tap R to open. X hides it - state is kept.")
+	home:Label("Tap R to open. X hides it. Search filters rows.")
 	home:Toggle("Example toggle", true, function(v)
 		print("toggle", v)
 	end)
@@ -940,10 +1050,10 @@ local ok, err = xpcall(function()
 	end)
 	home:Button("Hide window", function() ui:Hide() end)
 
-	local about = ui:CreateTab("About")
-	about:Section("Build")
-	about:Label("Offset-only coords, delta drag, no drift.")
-	about:Button("Destroy UI", function() ui:Destroy() end)
+	local extra = ui:CreateTab("Extra")
+	extra:Section("Stuff")
+	extra:Label("Second tab, tile strip switches pages.")
+	extra:Button("Destroy UI", function() ui:Destroy() end)
 
 	ui:Show()
 end, debug.traceback)
