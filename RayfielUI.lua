@@ -1,36 +1,36 @@
 -- RedzUI.lua - mobile + PC
--- Icon opens the window, X hides it. Offsets only, delta drag, no drift.
--- Shape: header + search + horizontal tile strip + content. No side rail.
+-- Icon opens, X hides. Offsets only, delta drag, no drift.
+-- Layout: header + search + tile strip + content. No side rail.
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
-local RunService = game:GetService("RunService")
+local CoreGui
+pcall(function() CoreGui = game:GetService("CoreGui") end)
 
 local TAP_LIMIT = 8
 local TAP_TIME = 0.7
 local TAP_GAP = 0.22
 
-local LocalPlayer = Players.LocalPlayer
-if not LocalPlayer then
-	for _ = 1, 200 do
+local function waitFor(get, tries)
+	for i = 1, (tries or 200) do
+		local ok, v = pcall(get)
+		if ok and v then return v end
 		task.wait(0.05)
-		LocalPlayer = Players.LocalPlayer
-		if LocalPlayer then break end
 	end
+	return nil
 end
+
+local LocalPlayer = waitFor(function()
+	return Players.LocalPlayer
+end)
 if not LocalPlayer then
 	warn("[Redz] no LocalPlayer")
 	return
 end
 
-local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-if not playerGui then
-	for _ = 1, 200 do
-		task.wait(0.05)
-		playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-		if playerGui then break end
-	end
-end
+local playerGui = waitFor(function()
+	return LocalPlayer:FindFirstChildOfClass("PlayerGui")
+end)
 if not playerGui then
 	warn("[Redz] no PlayerGui")
 	return
@@ -89,20 +89,18 @@ end
 local function tw(inst, secs, goal, style, dir)
 	local info = TweenInfo.new(secs, style or Enum.EasingStyle.Quad,
 		dir or Enum.EasingDirection.Out)
-	TweenService:Create(inst, info, goal):Play()
+	pcall(function()
+		TweenService:Create(inst, info, goal):Play()
+	end)
 end
 
 local function viewport()
 	local cam = workspace.CurrentCamera
 	local v = cam and cam.ViewportSize
-	if v and v.X > 120 and v.Y > 120 then return v end
+	if v and v.X > 120 and v.Y > 120 then
+		return v
+	end
 	return Vector2.new(1280, 720)
-end
-
-local function limitOf(frame)
-	local v = viewport()
-	return math.max(0, v.X - frame.Size.X.Offset),
-		math.max(0, v.Y - frame.Size.Y.Offset)
 end
 
 local function isPress(i)
@@ -115,18 +113,20 @@ local function isMove(i)
 		or i.UserInputType == Enum.UserInputType.Touch
 end
 
--- offsets are the truth: AbsolutePosition is never read for placement
+-- offsets are the truth; AbsolutePosition is never read for placement
 local function draggable(frame, handle, onTap, onHold)
 	local conns = {}
 	local down = false
 	local moved = 0
 	local at = 0
-	local base
+	local base = Vector2.new()
 	local last
 	local gapAt = 0
 
 	local function keep(sig, fn)
-		conns[#conns + 1] = sig:Connect(fn)
+		if sig then
+			conns[#conns + 1] = sig:Connect(fn)
+		end
 	end
 
 	local function tap()
@@ -146,7 +146,8 @@ local function draggable(frame, handle, onTap, onHold)
 		down = true
 		moved = 0
 		at = os.clock()
-		base = Vector2.new(frame.Position.X.Offset, frame.Position.Y.Offset)
+		base = Vector2.new(frame.Position.X.Offset,
+			frame.Position.Y.Offset)
 		last = nil
 		if onHold then onHold(true) end
 	end)
@@ -162,7 +163,9 @@ local function draggable(frame, handle, onTap, onHold)
 		last = p
 		if d.Magnitude < 0.01 then return end
 		moved = math.max(moved, d.Magnitude)
-		local limX, limY = limitOf(frame)
+		local v = viewport()
+		local limX = math.max(0, v.X - frame.Size.X.Offset)
+		local limY = math.max(0, v.Y - frame.Size.Y.Offset)
 		local nx = base.X + d.X
 		local ny = base.Y + d.Y
 		local cx = math.clamp(nx, 0, limX)
@@ -175,7 +178,6 @@ local function draggable(frame, handle, onTap, onHold)
 	local function up()
 		if not down then return end
 		down = false
-		base = nil
 		last = nil
 		if onHold then onHold(false) end
 		tap()
@@ -187,30 +189,28 @@ local function draggable(frame, handle, onTap, onHold)
 	keep(handle.Activated, function()
 		if not down then tap() end
 	end)
-	keep(handle.TouchTap, function() tap() end)
 
 	return function()
 		down = false
 		for _, c in ipairs(conns) do
 			pcall(function() c:Disconnect() end)
 		end
-		table.clear(conns)
 	end
 end
 
-local function parentFor()
-	if gethui then
-		local ok, h = pcall(gethui)
-		if ok and h then return h, "gethui" end
-	end
-	local ok, core = pcall(function()
-		return game:GetService("CoreGui")
-	end)
-	if ok and core then return core, "core" end
-	return playerGui, "gui"
+local host = playerGui
+local hostKind = "gui"
+local hid = nil
+if gethui then
+	pcall(function() hid = gethui() end)
 end
-
-local host, hostKind = parentFor()
+if hid then
+	host = hid
+	hostKind = "gethui"
+elseif CoreGui then
+	host = CoreGui
+	hostKind = "core"
+end
 
 local screen = create("ScreenGui", {
 	Name = "RedzUI",
@@ -220,16 +220,14 @@ local screen = create("ScreenGui", {
 	DisplayOrder = 2147483000,
 })
 
-do
-	local ok = pcall(function() screen.Parent = host end)
-	if not ok or not screen.Parent then
-		pcall(function() screen.Parent = playerGui end)
-		hostKind = "gui"
-	end
-	if not screen.Parent then
-		warn("[Redz] could not attach")
-		return
-	end
+local attached = pcall(function() screen.Parent = host end)
+if not attached or not screen.Parent then
+	pcall(function() screen.Parent = playerGui end)
+	hostKind = "gui"
+end
+if not screen.Parent then
+	warn("[Redz] could not attach")
+	return
 end
 
 local Redz = { Theme = Theme }
@@ -243,11 +241,12 @@ function Redz:Window(opts)
 	local vis = false
 	local small = false
 	local winPos
-	local fullH
+	local WW = 400
+	local WH = 300
 
 	local v = viewport()
-	local WW = math.min(460, math.max(300, math.floor(v.X) - 28))
-	local WH = math.min(400, math.max(260, math.floor(v.Y) - 96))
+	WW = math.min(460, math.max(300, math.floor(v.X) - 28))
+	WH = math.min(400, math.max(260, math.floor(v.Y) - 96))
 
 	local icon = create("TextButton", {
 		Name = "Icon",
@@ -302,12 +301,12 @@ function Redz:Window(opts)
 	})
 	round(head, 14)
 
-	create("TextLabel", {
-		Size = UDim2.new(1, -108, 1, 0),
+	local title = create("TextLabel", {
+		Size = UDim2.new(1, -110, 1, 0),
 		Position = UDim2.fromOffset(16, 0),
 		BackgroundTransparency = 1,
 		Font = FONT_BOLD,
-		Text = opts.Title or "Redz Hub",
+		Text = tostring(opts.Title or "Redz Hub"),
 		TextColor3 = Theme.Text,
 		TextSize = 14,
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -350,13 +349,18 @@ function Redz:Window(opts)
 	local shut = headBtn("X", -36)
 
 	shut.MouseEnter:Connect(function()
-		tw(shut, 0.12, { BackgroundColor3 = Theme.Red, TextColor3 = Theme.Text })
+		tw(shut, 0.12, {
+			BackgroundColor3 = Theme.Red,
+			TextColor3 = Theme.Text,
+		})
 	end)
 	shut.MouseLeave:Connect(function()
-		tw(shut, 0.12, { BackgroundColor3 = Theme.Field, TextColor3 = Theme.Muted })
+		tw(shut, 0.12, {
+			BackgroundColor3 = Theme.Field,
+			TextColor3 = Theme.Muted,
+		})
 	end)
 
-	-- search sits under the header, Redz style
 	local searchWrap = create("Frame", {
 		Size = UDim2.new(1, -24, 0, 32),
 		Position = UDim2.fromOffset(12, 50),
@@ -367,7 +371,10 @@ function Redz:Window(opts)
 	})
 	round(searchWrap, 8)
 	local searchLine = stroke(searchWrap, Theme.Line, 1, 0.5)
-	create("UIPadding", { PaddingLeft = UDim.new(0, 10), Parent = searchWrap })
+	create("UIPadding", {
+		PaddingLeft = UDim.new(0, 10),
+		Parent = searchWrap,
+	})
 
 	local search = create("TextBox", {
 		Size = UDim2.fromScale(1, 1),
@@ -391,7 +398,6 @@ function Redz:Window(opts)
 	search.FocusLost:Connect(function()
 		tw(searchLine, 0.14, { Color = Theme.Line, Transparency = 0.5 })
 	end)
-
 		local rail = create("ScrollingFrame", {
 		Size = UDim2.new(1, -24, 0, 54),
 		Position = UDim2.fromOffset(12, 88),
@@ -399,17 +405,17 @@ function Redz:Window(opts)
 		BorderSizePixel = 0,
 		ClipsDescendants = true,
 		ScrollBarThickness = 0,
-		CanvasSize = UDim2.new(),
-		AutomaticCanvasSize = Enum.AutomaticSize.X,
+		CanvasSize = UDim2.fromOffset(0, 0),
 		ScrollingDirection = Enum.ScrollingDirection.X,
 		ZIndex = 201,
 		Parent = main,
-	}, {
-		create("UIListLayout", {
-			Padding = UDim.new(0, 6),
-			FillDirection = Enum.FillDirection.Horizontal,
-			SortOrder = Enum.SortOrder.LayoutOrder,
-		}),
+	})
+
+	local tiles = create("UIListLayout", {
+		Padding = UDim.new(0, 6),
+		FillDirection = Enum.FillDirection.Horizontal,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Parent = rail,
 	})
 
 	local body = create("ScrollingFrame", {
@@ -420,27 +426,28 @@ function Redz:Window(opts)
 		ClipsDescendants = true,
 		ScrollBarThickness = 3,
 		ScrollBarImageColor3 = Theme.Line,
-		CanvasSize = UDim2.new(),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		CanvasSize = UDim2.fromOffset(0, 0),
 		ScrollingDirection = Enum.ScrollingDirection.Y,
 		ZIndex = 201,
 		Parent = main,
-	}, {
-		create("UICorner", { CornerRadius = UDim.new(0, 10) }),
-		create("UIListLayout", {
-			Padding = UDim.new(0, 6),
-			SortOrder = Enum.SortOrder.LayoutOrder,
-		}),
-		create("UIPadding", {
-			PaddingTop = UDim.new(0, 10),
-			PaddingLeft = UDim.new(0, 10),
-			PaddingRight = UDim.new(0, 10),
-			PaddingBottom = UDim.new(0, 14),
-		}),
+	})
+	round(body, 10)
+
+	local bodyPad = create("UIPadding", {
+		PaddingTop = UDim.new(0, 10),
+		PaddingLeft = UDim.new(0, 10),
+		PaddingRight = UDim.new(0, 10),
+		PaddingBottom = UDim.new(0, 14),
+		Parent = body,
 	})
 
+	-- canvas follows content; AutomaticCanvasSize is flaky on mobile
+	tiles:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+		local s = tiles.AbsoluteContentSize
+		rail.CanvasSize = UDim2.fromOffset(math.floor(s.X) + 4, 0)
+	end)
+
 	local pages = {}
-	local tiles = {}
 	local rows = {}
 	local n = 0
 	local current
@@ -451,11 +458,14 @@ function Redz:Window(opts)
 		local w = math.min(460, math.max(300, math.floor(v2.X) - 28))
 		local full = math.min(400, math.max(260, math.floor(v2.Y) - 96))
 		WW = w
-		fullH = full
-		WH = small and 96 or full
+		WH = small and 44 or full
 		main.Size = UDim2.fromOffset(WW, WH)
 		body.Visible = not small
-		rail.Size = UDim2.new(1, -24, 0, 54)
+		rail.Visible = not small
+		searchWrap.Visible = not small
+		if not small then
+			body.Size = UDim2.new(1, -24, 1, -156)
+		end
 	end
 
 	local function pick(tile)
@@ -468,24 +478,25 @@ function Redz:Window(opts)
 		for id, p in pairs(pages) do
 			p.Visible = id == tile
 		end
-		body.CanvasPosition = Vector2.new()
+		pcall(function() body.CanvasPosition = Vector2.new() end)
 	end
 
 	local function filter()
 		local q = query
 		for _, row in ipairs(rows) do
-			if q == "" then
-				row.Frame.Visible = true
-			else
-				row.Frame.Visible = string.find(
-					string.lower(row.Text), q, 1, true
-				) ~= nil
+			if row.Frame and row.Frame.Parent then
+				if q == "" then
+					row.Frame.Visible = true
+				else
+					row.Frame.Visible =
+						string.find(row.Text, q, 1, true) ~= nil
+				end
 			end
 		end
 	end
 
 	search:GetPropertyChangedSignal("Text"):Connect(function()
-		query = string.lower(search.Text)
+		query = string.lower(search.Text or "")
 		filter()
 	end)
 
@@ -493,9 +504,19 @@ function Redz:Window(opts)
 		local v2 = viewport()
 		local limX = math.max(0, v2.X - WW)
 		local limY = math.max(0, v2.Y - WH)
+		local x = winPos and winPos.X or 0
+		local y = winPos and winPos.Y or 0
 		winPos = Vector2.new(
-			math.clamp(winPos.X, 0, limX),
-			math.clamp(winPos.Y, 0, limY)
+			math.clamp(x, 0, limX),
+			math.clamp(y, 0, limY)
+		)
+	end
+
+	local function place()
+		if not winPos then return end
+		clampWin()
+		main.Position = UDim2.fromOffset(
+			math.floor(winPos.X), math.floor(winPos.Y)
 		)
 	end
 
@@ -503,6 +524,7 @@ function Redz:Window(opts)
 		if destroyed or vis then return end
 		vis = true
 		serial += 1
+		small = false
 		applySize()
 
 		if not winPos then
@@ -512,10 +534,7 @@ function Redz:Window(opts)
 				math.floor((v2.Y - WH) / 2)
 			)
 		end
-		clampWin()
-		main.Position = UDim2.fromOffset(
-			math.floor(winPos.X), math.floor(winPos.Y)
-		)
+		place()
 
 		main.Visible = true
 		sc.Scale = 0.9
@@ -531,8 +550,8 @@ function Redz:Window(opts)
 		serial += 1
 		local mine = serial
 		iconLine.Transparency = 0.2
-		tw(sc, 0.15, { Scale = 0.92 }, Enum.EasingStyle.Quad,
-			Enum.EasingDirection.In)
+		tw(sc, 0.15, { Scale = 0.92 },
+			Enum.EasingStyle.Quad, Enum.EasingDirection.In)
 		tw(mainLine, 0.15, { Transparency = 1 })
 		task.delay(0.16, function()
 			if mine == serial and not vis then
@@ -550,12 +569,7 @@ function Redz:Window(opts)
 	mini.MouseButton1Click:Connect(function()
 		small = not small
 		applySize()
-		if winPos then
-			clampWin()
-			main.Position = UDim2.fromOffset(
-				math.floor(winPos.X), math.floor(winPos.Y)
-			)
-		end
+		place()
 	end)
 
 	local function iconHold(on)
@@ -563,14 +577,17 @@ function Redz:Window(opts)
 			Transparency = on and 0 or 0.2,
 			Thickness = on and 2.5 or 1.5,
 		})
-		tw(icon, 0.14, { BackgroundColor3 = on and Theme.FieldOn or Theme.Panel })
+		tw(icon, 0.14, {
+			BackgroundColor3 = on and Theme.FieldOn or Theme.Panel,
+		})
 	end
 
 	local stopIcon = draggable(icon, icon, flip, iconHold)
 	local stopGrip = draggable(main, grip, nil, function(on)
 		if not on then
 			winPos = Vector2.new(
-				main.Position.X.Offset, main.Position.Y.Offset
+				main.Position.X.Offset,
+				main.Position.Y.Offset
 			)
 		end
 		tw(mainLine, 0.14, {
@@ -582,15 +599,16 @@ function Redz:Window(opts)
 	win.Gui = main
 
 	function win:SetTitle(t)
-		local label = head:FindFirstChildOfClass("TextLabel")
-		if label then label.Text = tostring(t) end
+		title.Text = tostring(t)
 	end
 
 	function win:CreateTab(name)
-		n += 1
+		name = tostring(name)
+		local base = n + 1
+		n = n + 1
 		local tile = create("TextButton", {
 			Size = UDim2.fromOffset(70, 54),
-			LayoutOrder = n,
+			LayoutOrder = base,
 			BackgroundColor3 = Theme.Field,
 			BorderSizePixel = 0,
 			AutoButtonColor = false,
@@ -606,7 +624,7 @@ function Redz:Window(opts)
 			Position = UDim2.fromOffset(0, 6),
 			BackgroundTransparency = 1,
 			Font = FONT_BOLD,
-			Text = string.upper(string.sub(tostring(name), 1, 1)),
+			Text = string.upper(string.sub(name, 1, 1)),
 			TextColor3 = Theme.Accent,
 			TextSize = 15,
 			Active = false,
@@ -619,7 +637,7 @@ function Redz:Window(opts)
 			Position = UDim2.fromOffset(3, 30),
 			BackgroundTransparency = 1,
 			Font = FONT,
-			Text = tostring(name),
+			Text = name,
 			TextColor3 = Theme.Muted,
 			TextSize = 10,
 			TextTruncate = Enum.TextTruncate.AtEnd,
@@ -636,14 +654,15 @@ function Redz:Window(opts)
 			AutomaticSize = Enum.AutomaticSize.Y,
 			ZIndex = 201,
 			Parent = body,
-		}, {
-			create("UIListLayout", {
-				Padding = UDim.new(0, 6),
-				SortOrder = Enum.SortOrder.LayoutOrder,
-			}),
 		})
+
+		create("UIListLayout", {
+			Padding = UDim.new(0, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+			Parent = page,
+		})
+
 		pages[tile] = page
-		tiles[tile] = true
 		tile.MouseButton1Click:Connect(function() pick(tile) end)
 		if not current then pick(tile) end
 
@@ -654,11 +673,10 @@ function Redz:Window(opts)
 		end
 
 		local function register(frame, text)
-			rows[#rows + 1] = { Frame = frame, Text = string.lower(text) }
+			local t = string.lower(tostring(text or ""))
+			rows[#rows + 1] = { Frame = frame, Text = t }
 			if query ~= "" then
-				frame.Visible = string.find(
-					string.lower(text), query, 1, true
-				) ~= nil
+				frame.Visible = string.find(t, query, 1, true) ~= nil
 			end
 		end
 
@@ -719,6 +737,7 @@ function Redz:Window(opts)
 				Parent = page,
 			})
 			round(b, 7)
+
 			b.MouseEnter:Connect(function()
 				tw(b, 0.12, { BackgroundColor3 = Theme.FieldOn })
 			end)
@@ -734,6 +753,7 @@ function Redz:Window(opts)
 			b.MouseButton1Click:Connect(function()
 				if fn then task.spawn(fn) end
 			end)
+
 			register(b, text)
 			return b
 		end
@@ -748,6 +768,7 @@ function Redz:Window(opts)
 				Parent = page,
 			})
 			round(row, 7)
+
 			create("TextLabel", {
 				Size = UDim2.new(1, -58, 1, 0),
 				Position = UDim2.fromOffset(10, 0),
@@ -768,7 +789,8 @@ function Redz:Window(opts)
 				BackgroundColor3 = Theme.FieldOn,
 				BorderSizePixel = 0,
 				Parent = row,
-			}, { create("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+			})
+			round(pill, 9)
 
 			local dot = create("Frame", {
 				Size = UDim2.fromOffset(12, 12),
@@ -776,7 +798,8 @@ function Redz:Window(opts)
 				BackgroundColor3 = Theme.Text,
 				BorderSizePixel = 0,
 				Parent = pill,
-			}, { create("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+			})
+			round(dot, 6)
 
 			local hit = create("TextButton", {
 				Size = UDim2.fromScale(1, 1),
@@ -788,14 +811,13 @@ function Redz:Window(opts)
 
 			local function draw(anim)
 				local x = state and 19 or 3
+				local col = state and Theme.Accent or Theme.FieldOn
 				if not anim then
-					pill.BackgroundColor3 = state and Theme.Accent or Theme.FieldOn
+					pill.BackgroundColor3 = col
 					dot.Position = UDim2.fromOffset(x, 3)
 					return
 				end
-				tw(pill, 0.18, {
-					BackgroundColor3 = state and Theme.Accent or Theme.FieldOn,
-				})
+				tw(pill, 0.18, { BackgroundColor3 = col })
 				tw(dot, 0.2, { Position = UDim2.fromOffset(x, 3) },
 					Enum.EasingStyle.Back)
 			end
@@ -893,7 +915,8 @@ function Redz:Window(opts)
 				BackgroundColor3 = Theme.Accent,
 				BorderSizePixel = 0,
 				Parent = track,
-			}, { create("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+			})
+			round(fill, 2)
 
 			local held = false
 			local api = {}
@@ -920,7 +943,9 @@ function Redz:Window(opts)
 				if nv == val then return end
 				val = nv
 				draw(false)
-				if fn then fn(val) end
+				if fn then
+					pcall(fn, val)
+				end
 			end
 
 			grab.InputBegan:Connect(function(i)
@@ -959,6 +984,7 @@ function Redz:Window(opts)
 				LayoutOrder = nextOrder(),
 				Parent = page,
 			})
+
 			create("TextLabel", {
 				Size = UDim2.new(1, 0, 0, 16),
 				BackgroundTransparency = 1,
@@ -970,6 +996,7 @@ function Redz:Window(opts)
 				Active = false,
 				Parent = row,
 			})
+
 			local box = create("TextBox", {
 				Size = UDim2.new(1, 0, 0, 26),
 				Position = UDim2.fromOffset(0, 18),
@@ -987,7 +1014,10 @@ function Redz:Window(opts)
 				Parent = row,
 			})
 			round(box, 7)
-			create("UIPadding", { PaddingLeft = UDim.new(0, 9), Parent = box })
+			create("UIPadding", {
+				PaddingLeft = UDim.new(0, 9),
+				Parent = box,
+			})
 			local line = stroke(box, Theme.Line, 1, 0.45)
 
 			local function send()
@@ -1000,7 +1030,10 @@ function Redz:Window(opts)
 				tw(line, 0.14, { Color = Theme.Accent, Transparency = 0 })
 			end)
 			box.FocusLost:Connect(function(enter)
-				tw(line, 0.14, { Color = Theme.Line, Transparency = 0.45 })
+				tw(line, 0.14, {
+					Color = Theme.Line,
+					Transparency = 0.45,
+				})
 				if enter then send() end
 			end)
 			box:GetPropertyChangedSignal("Text"):Connect(function()
@@ -1024,10 +1057,12 @@ function Redz:Window(opts)
 	function win:Destroy()
 		if destroyed then return end
 		destroyed = true
-		stopIcon()
-		stopGrip()
+		pcall(stopIcon)
+		pcall(stopGrip)
 		pcall(function() screen:Destroy() end)
-		if _G.Redz == Redz then _G.Redz = nil end
+		if _G.Redz == Redz then
+			_G.Redz = nil
+		end
 	end
 
 	return win
@@ -1038,7 +1073,7 @@ local ok, err = xpcall(function()
 
 	local home = ui:CreateTab("Home")
 	home:Section("Main")
-	home:Label("Tap R to open. X hides it. Search filters rows.")
+	home:Label("Tap R to open. X hides. - collapses.")
 	home:Toggle("Example toggle", true, function(v)
 		print("toggle", v)
 	end)
@@ -1052,7 +1087,7 @@ local ok, err = xpcall(function()
 
 	local extra = ui:CreateTab("Extra")
 	extra:Section("Stuff")
-	extra:Label("Second tab, tile strip switches pages.")
+	extra:Label("Second tab. Tiles switch pages, search filters.")
 	extra:Button("Destroy UI", function() ui:Destroy() end)
 
 	ui:Show()
