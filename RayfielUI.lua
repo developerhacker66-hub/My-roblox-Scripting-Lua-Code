@@ -1,40 +1,24 @@
--- RedzUI.lua - mobile + PC
--- Icon opens, X hides. Offsets only, absolute grab, no drift.
--- Layout: header + search + tile strip + content. No side rail.
+-- Redz Hub UI  part 1/2
+if _G.Redz then
+	pcall(function() _G.Redz:Destroy() end)
+	_G.Redz = nil
+end
 
 local Players = game:GetService("Players")
-local TweenService = game:GetService("TweenService")
-local CoreGui
-pcall(function() CoreGui = game:GetService("CoreGui") end)
+local plr = Players.LocalPlayer
 
-local TAP_LIMIT = 8
-local TAP_TIME = 0.7
-local TAP_GAP = 0.22
-local OFF_LIMIT = 90
-
-local function waitFor(get, tries)
-	for i = 1, (tries or 200) do
-		local ok, v = pcall(get)
-		if ok and v then return v end
-		task.wait(0.05)
-	end
-	return nil
+local hostKind = "live"
+do
+	local ok, stud = pcall(function()
+		return game:GetService("RunService"):IsStudio()
+	end)
+	if ok and stud then hostKind = "studio" end
 end
 
-local LocalPlayer = waitFor(function()
-	return Players.LocalPlayer
-end)
-if not LocalPlayer then
-	warn("[Redz] no LocalPlayer")
-	return
-end
-
-local playerGui = waitFor(function()
-	return LocalPlayer:FindFirstChildOfClass("PlayerGui")
-end)
-if not playerGui then
-	warn("[Redz] no PlayerGui")
-	return
+local function viewport()
+	local cam = workspace.CurrentCamera
+	if cam then return cam.ViewportSize end
+	return Vector2.new(1280, 720)
 end
 
 local Theme = {
@@ -50,277 +34,193 @@ local Theme = {
 	Red = Color3.fromRGB(228, 76, 90),
 }
 
-local FONT = Enum.Font.GothamMedium
+local FONT = Enum.Font.Gotham
 local FONT_BOLD = Enum.Font.GothamBold
 
-local function create(class, props, kids)
-	local inst = Instance.new(class)
-	local parent
-	if props then
-		parent = props.Parent
-		for k, v in pairs(props) do
-			if k ~= "Parent" then
-				pcall(function() inst[k] = v end)
-			end
-		end
-	end
-	if kids then
-		for _, kid in ipairs(kids) do
-			kid.Parent = inst
-		end
-	end
-	inst.Parent = parent
-	return inst
-end
+local TAP_LIMIT = 8
+local TAP_TIME = 0.7
 
-local function round(inst, r)
-	create("UICorner", { CornerRadius = UDim.new(0, r), Parent = inst })
-end
-
-local function stroke(inst, color, thick, trans)
-	return create("UIStroke", {
-		Color = color,
-		Thickness = thick or 1,
-		Transparency = trans or 0,
-		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-		Parent = inst,
-	})
-end
-
-local function tw(inst, secs, goal, style, dir)
-	local info = TweenInfo.new(secs, style or Enum.EasingStyle.Quad,
-		dir or Enum.EasingDirection.Out)
-	pcall(function()
-		TweenService:Create(inst, info, goal):Play()
+local function tw(obj, dur, goal, style, dir)
+	local t = TweenInfo.new(
+		dur, style or Enum.EasingStyle.Quad,
+		dir or Enum.EasingDirection.Out
+	)
+	local ok, tween = pcall(function()
+		return game:GetService("TweenService"):Create(obj, t, goal)
 	end)
+	if ok and tween then tween:Play() end
 end
 
-local function viewport()
-	local cam = workspace.CurrentCamera
-	local v = cam and cam.ViewportSize
-	if v and v.X > 120 and v.Y > 120 then
-		return v
+local function create(class, props)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do
+		o[k] = v
 	end
-	return Vector2.new(1280, 720)
+	return o
+end
+
+local function round(o, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r)
+	c.Parent = o
+	return c
+end
+
+local function stroke(o, color, thick, alpha)
+	local s = Instance.new("UIStroke")
+	s.Color = color
+	s.Thickness = thick
+	s.Transparency = alpha or 0
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = o
+	return s
 end
 
 local function isPress(i)
-	return i.UserInputType == Enum.UserInputType.MouseButton1
-		or i.UserInputType == Enum.UserInputType.Touch
+	return i.UserInputType == Enum.UserInputType.Touch
+		or i.UserInputType == Enum.UserInputType.MouseButton1
 end
 
 local function isMove(i)
-	return i.UserInputType == Enum.UserInputType.MouseMovement
-		or i.UserInputType == Enum.UserInputType.Touch
+	return i.UserInputType == Enum.UserInputType.Touch
+		or i.UserInputType == Enum.UserInputType.MouseMovement
 end
 
--- absolute grab offset; a full-screen layer keeps the gesture alive off-frame
-local function draggable(frame, handle, onTap, onHold)
-	local conns = {}
-	local cap
-	local capConns = {}
-	local id
-	local down = false
-	local travel = 0
-	local at = 0
-	local gapAt = 0
-	local offX, offY
-	local lastX, lastY
-	local limX, limY
-	local vw, vh
-
-	local function keep(sig, fn)
-		if sig then
-			conns[#conns + 1] = sig:Connect(fn)
-		end
-	end
-
-	local function capKeep(sig, fn)
-		if sig then
-			capConns[#capConns + 1] = sig:Connect(fn)
-		end
-	end
-
-	local function tap()
-		if not onTap then return end
-		if travel > TAP_LIMIT then return end
-		if (os.clock() - at) > TAP_TIME then return end
-		if (os.clock() - gapAt) < TAP_GAP then return end
-		gapAt = os.clock()
-		onTap()
-	end
-
-	local function push(px, py)
-		local x = math.clamp(px - offX, 0, limX)
-		local y = math.clamp(py - offY, 0, limY)
-		frame.Position = UDim2.fromOffset(x, y)
-	end
-
-	-- same coordinates arrive twice when the cap sits over the frame;
-	-- an absolute write is idempotent and the second delta is zero
-	local function onMove(px, py)
-		if px < -OFF_LIMIT or py < -OFF_LIMIT then return end
-		if px > vw + OFF_LIMIT or py > vh + OFF_LIMIT then return end
-		if lastX then
-			local dx = px - lastX
-			local dy = py - lastY
-			travel = travel + math.sqrt(dx * dx + dy * dy)
-		end
-		lastX = px
-		lastY = py
-		push(px, py)
-	end
-
-	local function hit(i)
-		return down and i == id and isMove(i)
-	end
-
-	local function up(i)
-		if not down then return end
-		if i and i ~= id then return end
-		down = false
-		id = nil
-		lastX = nil
-		lastY = nil
-		if cap then
-			cap.Visible = false
-			cap.Active = false
-		end
-		if onHold then onHold(false) end
-		tap()
-	end
-
-	local function buildCap()
-		if cap and cap.Parent then
-			cap.Visible = true
-			cap.Active = true
-			return
-		end
-		local host = frame.Parent
-		if not host then return end
-		cap = create("Frame", {
-			Name = "DragCapture",
-			Size = UDim2.fromScale(1, 1),
-			Position = UDim2.fromOffset(0, 0),
-			BackgroundTransparency = 1,
-			BorderSizePixel = 0,
-			Visible = true,
-			Active = true,
-			ZIndex = 500,
-			Parent = host,
-		})
-		capKeep(cap.InputChanged, function(i)
-			if hit(i) then
-				onMove(i.Position.X, i.Position.Y)
-			end
-		end)
-		capKeep(cap.InputEnded, function(i)
-			if isPress(i) then up(i) end
-		end)
-	end
-
-	keep(handle.InputBegan, function(i)
-		if not isPress(i) or down then return end
-		id = i
-		down = true
-		travel = 0
-		at = os.clock()
-		lastX = nil
-		lastY = nil
-		local v = viewport()
-		vw = v.X
-		vh = v.Y
-		limX = math.max(0, vw - frame.Size.X.Offset)
-		limY = math.max(0, vh - frame.Size.Y.Offset)
-		offX = i.Position.X - frame.Position.X.Offset
-		offY = i.Position.Y - frame.Position.Y.Offset
-		buildCap()
-		if onHold then onHold(true) end
-	end)
-
-	keep(handle.InputChanged, function(i)
-		if hit(i) then
-			onMove(i.Position.X, i.Position.Y)
-		end
-	end)
-
-	keep(handle.InputEnded, function(i)
-		if isPress(i) then up(i) end
-	end)
-	keep(handle.Activated, function()
-		if not down then tap() end
-	end)
-
-	return function()
-		down = false
-		id = nil
-		for _, c in ipairs(capConns) do
-			pcall(function() c:Disconnect() end)
-		end
-		for _, c in ipairs(conns) do
-			pcall(function() c:Disconnect() end)
-		end
-		if cap then
-			pcall(function() cap:Destroy() end)
-			cap = nil
-		end
-	end
-end
-
-local host = playerGui
-local hostKind = "gui"
-local hid = nil
-if gethui then
-	pcall(function() hid = gethui() end)
-end
-if hid then
-	host = hid
-	hostKind = "gethui"
-elseif CoreGui then
-	host = CoreGui
-	hostKind = "core"
+local parentGui
+do
+	local ok, hui = pcall(function() return gethui() end)
+	parentGui = (ok and hui) or plr:WaitForChild("PlayerGui")
 end
 
 local screen = create("ScreenGui", {
-	Name = "RedzUI",
+	Name = "RedzUi",
 	ResetOnSpawn = false,
 	IgnoreGuiInset = true,
-	ZIndexBehavior = Enum.ZIndexBehavior.Global,
-	DisplayOrder = 2147483000,
+	DisplayOrder = 999,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	Parent = parentGui,
 })
 
-local attached = pcall(function() screen.Parent = host end)
-if not attached or not screen.Parent then
-	pcall(function() screen.Parent = playerGui end)
-	hostKind = "gui"
-end
-if not screen.Parent then
-	warn("[Redz] could not attach")
-	return
+local cap = create("Frame", {
+	Name = "DragCapture",
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	Active = false,
+	Visible = false,
+	ZIndex = 500,
+	Parent = screen,
+})
+
+local capMove
+local capStop
+
+local Redz = {}
+local WW, WH = 0, 0
+local vis = false
+local destroyed = false
+local serial = 0
+local small = false
+local winPos
+local iconPos
+
+local function draggable(target, handle, bag, onTap, onHold)
+	local down = false
+	local ox, oy = 0, 0
+	local grab = Vector2.new()
+	local travel = 0
+	local pressed = 0
+
+	local function paint()
+		local v2 = viewport()
+		local sz = target.AbsoluteSize
+		local lx = math.max(0, v2.X - sz.X)
+		local ly = math.max(0, v2.Y - sz.Y)
+		bag.x = math.clamp(bag.x, 0, lx)
+		bag.y = math.clamp(bag.y, 0, ly)
+		target.Position = UDim2.fromOffset(bag.x, bag.y)
+	end
+
+	local function move(input)
+		if not down then return end
+		local p = input.Position
+		bag.x = p.X - ox
+		bag.y = p.Y - oy
+		travel = math.max(travel, (p - grab).Magnitude)
+		paint()
+	end
+
+	local function stop()
+		if not down then return end
+		down = false
+		capMove = nil
+		capStop = nil
+		cap.Active = false
+		cap.Visible = false
+		if onHold then onHold(false) end
+		local quick = os.clock() - pressed <= TAP_TIME
+		if travel <= TAP_LIMIT and quick and onTap then
+			onTap()
+		end
+	end
+
+	handle.InputBegan:Connect(function(i)
+		if down or not isPress(i) then return end
+		down = true
+		local p = i.Position
+		ox = p.X - bag.x
+		oy = p.Y - bag.y
+		grab = p
+		travel = 0
+		pressed = os.clock()
+		capMove = move
+		capStop = stop
+		cap.Active = true
+		cap.Visible = true
+		if onHold then onHold(true) end
+	end)
+
+	handle.InputChanged:Connect(function(i)
+		if down and isMove(i) then move(i) end
+	end)
+
+	handle.InputEnded:Connect(function(i)
+		if down and isPress(i) then stop() end
+	end)
+
+	local ok, conn = pcall(function()
+		return handle.InputBegan
+	end)
+	if ok then
+		conn = nil
+	end
+
+	return stop
 end
 
-local Redz = { Theme = Theme }
-_G.Redz = Redz
+cap.InputChanged:Connect(function(i)
+	if capMove then capMove(i) end
+end)
 
-function Redz:Window(opts)
-	opts = opts or {}
+cap.InputEnded:Connect(function(i)
+	if capStop then capStop(i) end
+end)
+
+function Redz:Window(cfg)
+	cfg = cfg or {}
 	local win = {}
-	local destroyed = false
-	local serial = 0
-	local vis = false
-	local small = false
-	local winPos
-	local WW = 400
-	local WH = 300
+	local iconBag = { x = 24, y = 0 }
+	local winBag = { x = 0, y = 0 }
+	iconPos = iconBag
+	winPos = nil
 
-	local v = viewport()
-	WW = math.min(460, math.max(300, math.floor(v.X) - 28))
-	WH = math.min(400, math.max(260, math.floor(v.Y) - 96))
+	local v0 = viewport()
+	iconBag.y = math.floor(v0.Y - 96)
 
 	local icon = create("TextButton", {
 		Name = "Icon",
-		Size = UDim2.fromOffset(50, 50),
-		Position = UDim2.fromOffset(16, math.floor(v.Y / 2) - 25),
+		Size = UDim2.fromOffset(46, 46),
+		Position = UDim2.fromOffset(iconBag.x, iconBag.y),
 		BackgroundColor3 = Theme.Panel,
 		BorderSizePixel = 0,
 		AutoButtonColor = false,
@@ -329,7 +229,7 @@ function Redz:Window(opts)
 		ZIndex = 400,
 		Parent = screen,
 	})
-	round(icon, 25)
+	round(icon, 14)
 	local iconLine = stroke(icon, Theme.Accent, 1.5, 0.2)
 
 	create("TextLabel", {
@@ -337,8 +237,8 @@ function Redz:Window(opts)
 		BackgroundTransparency = 1,
 		Font = FONT_BOLD,
 		Text = "R",
-		TextColor3 = Theme.Accent,
-		TextSize = 21,
+		TextColor3 = Theme.Text,
+		TextSize = 20,
 		Active = false,
 		ZIndex = 401,
 		Parent = icon,
@@ -346,7 +246,7 @@ function Redz:Window(opts)
 
 	local main = create("Frame", {
 		Name = "Main",
-		Size = UDim2.fromOffset(WW, WH),
+		Size = UDim2.fromOffset(440, 340),
 		Position = UDim2.fromOffset(0, 0),
 		BackgroundColor3 = Theme.Bg,
 		BorderSizePixel = 0,
@@ -355,103 +255,125 @@ function Redz:Window(opts)
 		ZIndex = 200,
 		Parent = screen,
 	})
-	round(main, 14)
-	local mainLine = stroke(main, Theme.Line, 1)
+	round(main, 12)
+	local mainLine = stroke(main, Theme.Line, 1, 0)
 
-	local sc = create("UIScale", { Scale = 0.9, Parent = main })
+	local sc = Instance.new("UIScale")
+	sc.Parent = main
 
-	local head = create("Frame", {
-		Size = UDim2.new(1, 0, 0, 44),
+	create("Frame", {
+		Size = UDim2.new(1, 0, 0, 34),
 		BackgroundColor3 = Theme.Panel,
 		BorderSizePixel = 0,
-		ClipsDescendants = true,
+		Active = false,
 		ZIndex = 201,
 		Parent = main,
 	})
-	round(head, 14)
-
-	local title = create("TextLabel", {
-		Size = UDim2.new(1, -110, 1, 0),
-		Position = UDim2.fromOffset(16, 0),
-		BackgroundTransparency = 1,
-		Font = FONT_BOLD,
-		Text = tostring(opts.Title or "Redz Hub"),
-		TextColor3 = Theme.Text,
-		TextSize = 14,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Active = false,
-		ZIndex = 202,
-		Parent = head,
-	})
 
 	local grip = create("TextButton", {
-		Size = UDim2.new(1, -96, 1, 0),
+		Name = "Grip",
+		Size = UDim2.new(1, -92, 0, 34),
+		Position = UDim2.fromOffset(0, 0),
 		BackgroundTransparency = 1,
 		Text = "",
 		AutoButtonColor = false,
 		Active = true,
-		ZIndex = 201,
-		Parent = head,
+		ZIndex = 202,
+		Parent = main,
 	})
 
-	local function headBtn(text, xPos)
-		local b = create("TextButton", {
-			Size = UDim2.fromOffset(28, 28),
-			Position = UDim2.new(1, xPos, 0, 8),
-			BackgroundColor3 = Theme.Field,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Font = FONT_BOLD,
-			Text = text,
-			TextColor3 = Theme.Muted,
-			TextSize = 13,
-			Active = true,
-			ZIndex = 203,
-			Parent = head,
-		})
-		round(b, 7)
-		return b
-	end
+	local title = create("TextLabel", {
+		Size = UDim2.new(1, -100, 0, 34),
+		Position = UDim2.fromOffset(14, 0),
+		BackgroundTransparency = 1,
+		Font = FONT_BOLD,
+		Text = tostring(cfg.Title or "Redz Hub"),
+		TextColor3 = Theme.Text,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Active = false,
+		ZIndex = 203,
+		Parent = main,
+	})
 
-	local mini = headBtn("-", -70)
-	local shut = headBtn("X", -36)
+	local mini = create("TextButton", {
+		Size = UDim2.fromOffset(28, 24),
+		Position = UDim2.new(1, -62, 0, 5),
+		BackgroundColor3 = Theme.Field,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Font = FONT_BOLD,
+		Text = "-",
+		TextColor3 = Theme.Muted,
+		TextSize = 15,
+		Active = true,
+		ZIndex = 203,
+		Parent = main,
+	})
+	round(mini, 7)
 
+	local shut = create("TextButton", {
+		Size = UDim2.fromOffset(28, 24),
+		Position = UDim2.new(1, -31, 0, 5),
+		BackgroundColor3 = Theme.Field,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Font = FONT_BOLD,
+		Text = "X",
+		TextColor3 = Theme.Red,
+		TextSize = 12,
+		Active = true,
+		ZIndex = 203,
+		Parent = main,
+	})
+	round(shut, 7)
+
+	mini.MouseEnter:Connect(function()
+		tw(mini, 0.12, { BackgroundColor3 = Theme.FieldOn })
+	end)
+	mini.MouseLeave:Connect(function()
+		tw(mini, 0.12, { BackgroundColor3 = Theme.Field })
+	end)
 	shut.MouseEnter:Connect(function()
-		tw(shut, 0.12, {
-			BackgroundColor3 = Theme.Red,
-			TextColor3 = Theme.Text,
-		})
+		tw(shut, 0.12, { BackgroundColor3 = Theme.FieldOn })
 	end)
 	shut.MouseLeave:Connect(function()
-		tw(shut, 0.12, {
-			BackgroundColor3 = Theme.Field,
-			TextColor3 = Theme.Muted,
-		})
+		tw(shut, 0.12, { BackgroundColor3 = Theme.Field })
 	end)
 
 	local searchWrap = create("Frame", {
-		Size = UDim2.new(1, -24, 0, 32),
-		Position = UDim2.fromOffset(12, 50),
+		Size = UDim2.new(1, -24, 0, 30),
+		Position = UDim2.fromOffset(12, 42),
 		BackgroundColor3 = Theme.Field,
 		BorderSizePixel = 0,
+		Active = false,
 		ZIndex = 201,
 		Parent = main,
 	})
 	round(searchWrap, 8)
 	local searchLine = stroke(searchWrap, Theme.Line, 1, 0.5)
-	create("UIPadding", {
-		PaddingLeft = UDim.new(0, 10),
+
+	create("TextLabel", {
+		Size = UDim2.fromOffset(22, 30),
+		BackgroundTransparency = 1,
+		Font = FONT,
+		Text = "/",
+		TextColor3 = Theme.Muted,
+		TextSize = 13,
+		Active = false,
+		ZIndex = 202,
 		Parent = searchWrap,
 	})
 
 	local search = create("TextBox", {
-		Size = UDim2.fromScale(1, 1),
+		Size = UDim2.new(1, -26, 1, 0),
+		Position = UDim2.fromOffset(22, 0),
 		BackgroundTransparency = 1,
 		Font = FONT,
-		PlaceholderText = "Search...",
-		PlaceholderColor3 = Theme.Muted,
 		Text = "",
+		PlaceholderText = "Search",
+		PlaceholderColor3 = Theme.Muted,
 		TextColor3 = Theme.Text,
 		TextSize = 12,
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -462,10 +384,17 @@ function Redz:Window(opts)
 	})
 
 	search.Focused:Connect(function()
-		tw(searchLine, 0.14, { Color = Theme.Accent, Transparency = 0 })
+		tw(searchLine, 0.14, {
+			Color = Theme.Accent,
+			Transparency = 0,
+		})
 	end)
+
 	search.FocusLost:Connect(function()
-		tw(searchLine, 0.14, { Color = Theme.Line, Transparency = 0.5 })
+		tw(searchLine, 0.14, {
+			Color = Theme.Line,
+			Transparency = 0.5,
+		})
 	end)
 		local rail = create("ScrollingFrame", {
 		Size = UDim2.new(1, -24, 0, 54),
@@ -523,6 +452,21 @@ function Redz:Window(opts)
 		body.Visible = not small
 		rail.Visible = not small
 		searchWrap.Visible = not small
+		if winPos then
+			winBag.x = winPos.X
+			winBag.y = winPos.Y
+			place()
+		end
+	end
+
+	local function place()
+		local v2 = viewport()
+		local limX = math.max(0, v2.X - WW)
+		local limY = math.max(0, v2.Y - WH)
+		winBag.x = math.clamp(winBag.x, 0, limX)
+		winBag.y = math.clamp(winBag.y, 0, limY)
+		main.Position = UDim2.fromOffset(winBag.x, winBag.y)
+		winPos = Vector2.new(winBag.x, winBag.y)
 	end
 
 	local function pick(tile)
@@ -557,26 +501,6 @@ function Redz:Window(opts)
 		filter()
 	end)
 
-	local function clampWin()
-		local v2 = viewport()
-		local limX = math.max(0, v2.X - WW)
-		local limY = math.max(0, v2.Y - WH)
-		local x = winPos and winPos.X or 0
-		local y = winPos and winPos.Y or 0
-		winPos = Vector2.new(
-			math.clamp(x, 0, limX),
-			math.clamp(y, 0, limY)
-		)
-	end
-
-	local function place()
-		if not winPos then return end
-		clampWin()
-		main.Position = UDim2.fromOffset(
-			math.floor(winPos.X), math.floor(winPos.Y)
-		)
-	end
-
 	local function show()
 		if destroyed or vis then return end
 		vis = true
@@ -586,10 +510,8 @@ function Redz:Window(opts)
 
 		if not winPos then
 			local v2 = viewport()
-			winPos = Vector2.new(
-				math.floor((v2.X - WW) / 2),
-				math.floor((v2.Y - WH) / 2)
-			)
+			winBag.x = math.floor((v2.X - WW) / 2)
+			winBag.y = math.floor((v2.Y - WH) / 2)
 		end
 		place()
 
@@ -639,14 +561,10 @@ function Redz:Window(opts)
 		})
 	end
 
-	local stopIcon = draggable(icon, icon, flip, iconHold)
-	local stopGrip = draggable(main, grip, nil, function(on)
-		if not on then
-			winPos = Vector2.new(
-				main.Position.X.Offset,
-				main.Position.Y.Offset
-			)
-		end
+	local stopIcon = draggable(icon, icon, iconBag, flip, iconHold)
+
+	local stopGrip = draggable(main, grip, winBag, nil, function(on)
+		winPos = Vector2.new(winBag.x, winBag.y)
 		tw(mainLine, 0.14, {
 			Color = on and Theme.Accent or Theme.Line,
 			Transparency = on and 0.4 or 0,
@@ -659,7 +577,6 @@ function Redz:Window(opts)
 		title.Text = tostring(t)
 	end
 
-	-- auto equip best
 	local equipOn = false
 	local equipThread
 	local eggAction
@@ -1041,9 +958,7 @@ function Redz:Window(opts)
 				if nv == val then return end
 				val = nv
 				draw(false)
-				if fn then
-					pcall(fn, val)
-				end
+				if fn then pcall(fn, val) end
 			end
 
 			grab.InputBegan:Connect(function(i)
@@ -1169,26 +1084,33 @@ end
 
 local ok, err = xpcall(function()
 	local ui = Redz:Window({ Title = "Redz Hub" })
+	_G.Redz = ui
 
 	local tab = ui:CreateTab("Main")
 	tab:Section("Pets")
-	tab:Label("Auto equip best fires every 10s while switched on.")
-	tab:Toggle("Auto Equip Best", false, function(on)
+	local tgl = tab:Toggle("Auto Equip Best", false, function(on)
 		ui:AutoEquip(on)
 	end)
+	tab:Label("Fires every 10s while on.")
 	tab:Button("Equip Best Now", function()
 		if not ui:EquipOnce() then
 			warn("[Redz] EggAction missing")
 		end
 	end)
-	tab:Button("Hide window", function() ui:Hide() end)
+	tab:Button("Hide window", function()
+		ui:Hide()
+	end)
 
 	local about = ui:CreateTab("About")
 	about:Section("Info")
-	about:Label("Icon and header both drag, and the drag holds outside the frame.")
-	about:Button("Destroy UI", function() ui:Destroy() end)
+	about:Label("Icon and header both drag.")
+	about:Label("The drag holds outside the frame.")
+	about:Button("Destroy UI", function()
+		ui:Destroy()
+	end)
 
 	ui:Show()
+	print("[Redz] toggle:", tostring(tgl.Value()))
 end, debug.traceback)
 
 if not ok then
@@ -1196,4 +1118,4 @@ if not ok then
 	return
 end
 
-print(("[Redz] loaded (%s)"):format(hostKind))
+print("[Redz] loaded")
