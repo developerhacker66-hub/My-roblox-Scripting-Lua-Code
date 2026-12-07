@@ -10,6 +10,7 @@ pcall(function() CoreGui = game:GetService("CoreGui") end)
 local TAP_LIMIT = 8
 local TAP_TIME = 0.7
 local TAP_GAP = 0.22
+local SAMPLE_MIN = 0.01
 
 local function waitFor(get, tries)
 	for i = 1, (tries or 200) do
@@ -113,15 +114,17 @@ local function isMove(i)
 		or i.UserInputType == Enum.UserInputType.Touch
 end
 
--- offsets are the truth; AbsolutePosition is never read for placement
+-- float offsets, one finger, no per-frame rounding
 local function draggable(frame, handle, onTap, onHold)
 	local conns = {}
+	local id
 	local down = false
-	local moved = 0
+	local travel = 0
 	local at = 0
-	local base = Vector2.new()
-	local last
 	local gapAt = 0
+	local rawX, rawY
+	local lastX, lastY
+	local limX, limY
 
 	local function keep(sig, fn)
 		if sig then
@@ -131,60 +134,71 @@ local function draggable(frame, handle, onTap, onHold)
 
 	local function tap()
 		if not onTap then return end
-		if moved > TAP_LIMIT or (os.clock() - at) > TAP_TIME then return end
+		if travel > TAP_LIMIT then return end
+		if (os.clock() - at) > TAP_TIME then return end
 		if (os.clock() - gapAt) < TAP_GAP then return end
 		gapAt = os.clock()
 		onTap()
 	end
 
-	local function put(x, y)
-		frame.Position = UDim2.fromOffset(math.floor(x), math.floor(y))
+	local function push()
+		local x = math.clamp(rawX, 0, limX)
+		local y = math.clamp(rawY, 0, limY)
+		frame.Position = UDim2.fromOffset(x, y)
 	end
 
 	keep(handle.InputBegan, function(i)
-		if not isPress(i) then return end
+		if not isPress(i) or down then return end
+		id = i
 		down = true
-		moved = 0
+		travel = 0
 		at = os.clock()
-		base = Vector2.new(frame.Position.X.Offset,
-			frame.Position.Y.Offset)
-		last = nil
+		rawX = frame.Position.X.Offset
+		rawY = frame.Position.Y.Offset
+		lastX = nil
+		lastY = nil
+		local v = viewport()
+		limX = math.max(0, v.X - frame.Size.X.Offset)
+		limY = math.max(0, v.Y - frame.Size.Y.Offset)
 		if onHold then onHold(true) end
 	end)
 
 	keep(handle.InputChanged, function(i)
-		if not down or not isMove(i) then return end
-		local p = Vector2.new(i.Position.X, i.Position.Y)
-		if not last or (p - last).Magnitude > 180 then
-			last = p
+		if not down or i ~= id or not isMove(i) then return end
+		local px = i.Position.X
+		local py = i.Position.Y
+		if not lastX then
+			lastX = px
+			lastY = py
 			return
 		end
-		local d = p - last
-		last = p
-		if d.Magnitude < 0.01 then return end
-		moved = math.max(moved, d.Magnitude)
-		local v = viewport()
-		local limX = math.max(0, v.X - frame.Size.X.Offset)
-		local limY = math.max(0, v.Y - frame.Size.Y.Offset)
-		local nx = base.X + d.X
-		local ny = base.Y + d.Y
-		local cx = math.clamp(nx, 0, limX)
-		local cy = math.clamp(ny, 0, limY)
-		if nx ~= cx then base = Vector2.new(cx, base.Y) end
-		if ny ~= cy then base = Vector2.new(base.X, cy) end
-		put(cx, cy)
+		local dx = px - lastX
+		local dy = py - lastY
+		lastX = px
+		lastY = py
+		if math.abs(dx) > 180 or math.abs(dy) > 180 then return end
+		if math.abs(dx) < SAMPLE_MIN and math.abs(dy) < SAMPLE_MIN then
+			return
+		end
+		travel = travel + math.sqrt(dx * dx + dy * dy)
+		rawX = rawX + dx
+		rawY = rawY + dy
+		push()
 	end)
 
-	local function up()
+	local function up(i)
 		if not down then return end
+		if i and i ~= id then return end
 		down = false
-		last = nil
+		id = nil
+		lastX = nil
+		lastY = nil
 		if onHold then onHold(false) end
 		tap()
 	end
 
 	keep(handle.InputEnded, function(i)
-		if isPress(i) then up() end
+		if isPress(i) then up(i) end
 	end)
 	keep(handle.Activated, function()
 		if not down then tap() end
@@ -192,6 +206,7 @@ local function draggable(frame, handle, onTap, onHold)
 
 	return function()
 		down = false
+		id = nil
 		for _, c in ipairs(conns) do
 			pcall(function() c:Disconnect() end)
 		end
@@ -433,25 +448,16 @@ function Redz:Window(opts)
 	})
 	round(body, 10)
 
-	local bodyPad = create("UIPadding", {
-		PaddingTop = UDim.new(0, 10),
-		PaddingLeft = UDim.new(0, 10),
-		PaddingRight = UDim.new(0, 10),
-		PaddingBottom = UDim.new(0, 14),
-		Parent = body,
-	})
-
-	-- canvas follows content; AutomaticCanvasSize is flaky on mobile
-	tiles:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-		local s = tiles.AbsoluteContentSize
-		rail.CanvasSize = UDim2.fromOffset(math.floor(s.X) + 4, 0)
-	end)
-
 	local pages = {}
 	local rows = {}
 	local n = 0
 	local current
 	local query = ""
+
+	tiles:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+		local s = tiles.AbsoluteContentSize
+		rail.CanvasSize = UDim2.fromOffset(math.floor(s.X) + 4, 0)
+	end)
 
 	local function applySize()
 		local v2 = viewport()
@@ -463,9 +469,6 @@ function Redz:Window(opts)
 		body.Visible = not small
 		rail.Visible = not small
 		searchWrap.Visible = not small
-		if not small then
-			body.Size = UDim2.new(1, -24, 1, -156)
-		end
 	end
 
 	local function pick(tile)
