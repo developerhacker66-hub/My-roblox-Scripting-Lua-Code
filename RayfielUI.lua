@@ -397,7 +397,7 @@ function Redz:Window(cfg)
 		})
 	end)
 
-	-- auto equip best: own state, own loop, nothing shared
+	-- auto equip best
 	local autoOn = false
 	local autoGen = 0
 	local autoNext = 0
@@ -811,11 +811,15 @@ function Redz:Window(cfg)
 
 		function tab:Toggle(text, on, fn)
 			local state = on and true or false
-			local row = create("Frame", {
+			local row = create("TextButton", {
 				Size = UDim2.new(1, 0, 0, 30),
 				BackgroundColor3 = Theme.Field,
 				BorderSizePixel = 0,
+				AutoButtonColor = false,
+				Text = "",
+				Active = true,
 				LayoutOrder = nextOrder(),
+				ZIndex = 202,
 				Parent = page,
 			})
 			round(row, 7)
@@ -831,6 +835,7 @@ function Redz:Window(cfg)
 				TextTruncate = Enum.TextTruncate.AtEnd,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				Active = false,
+				ZIndex = 203,
 				Parent = row,
 			})
 
@@ -840,7 +845,7 @@ function Redz:Window(cfg)
 				BackgroundColor3 = Theme.FieldOn,
 				BorderSizePixel = 0,
 				Active = false,
-				ZIndex = 202,
+				ZIndex = 204,
 				Parent = row,
 			})
 			round(pill, 9)
@@ -851,22 +856,10 @@ function Redz:Window(cfg)
 				BackgroundColor3 = Theme.Text,
 				BorderSizePixel = 0,
 				Active = false,
-				ZIndex = 203,
+				ZIndex = 205,
 				Parent = pill,
 			})
 			round(dot, 6)
-
-			local hit = create("TextButton", {
-				Size = UDim2.fromScale(1, 1),
-				BackgroundColor3 = Theme.Field,
-				BackgroundTransparency = 1,
-				BorderSizePixel = 0,
-				Text = "",
-				AutoButtonColor = false,
-				Active = true,
-				ZIndex = 204,
-				Parent = row,
-			})
 
 			local api = {}
 
@@ -885,18 +878,18 @@ function Redz:Window(cfg)
 
 			draw(false)
 
-			function api.Set(v, fire)
+			api.Value = function()
+				return state
+			end
+
+			api.Set = function(v, fire)
 				state = v and true or false
 				draw(true)
 				if fire and fn then task.spawn(fn, state) end
 			end
 
-			function api.Value()
-				return state
-			end
-
 			local gap = 0
-			hit.MouseButton1Click:Connect(function()
+			row.MouseButton1Click:Connect(function()
 				local now = os.clock()
 				if now - gap < 0.12 then return end
 				gap = now
@@ -1026,14 +1019,14 @@ function Redz:Window(cfg)
 
 			draw(false)
 
-			function api.Set(v, fire)
+			api.Value = function()
+				return val
+			end
+
+			api.Set = function(v, fire)
 				val = math.clamp(tonumber(v) or minV, minV, maxV)
 				draw(true)
 				if fire and fn then task.spawn(fn, val) end
-			end
-
-			function api.Value()
-				return val
 			end
 
 			register(row, text)
