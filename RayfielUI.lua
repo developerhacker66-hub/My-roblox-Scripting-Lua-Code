@@ -10,10 +10,10 @@
 	    toggles, sliders and typed text all survive and are where you left them.
 
 	MOTION
-	  * Dragging is delta-based and follows the finger through a smoothed
-	    RenderStepped spring, so it has no snapping and no coordinate drift.
-	  * Nothing is placed from absolute input coordinates, which is what made
-	    the pill jump a few pixels when a tap was read as a drag.
+	  * Dragging is delta-based and applied straight from the move event: the
+	    frame sits exactly under the finger on every sample, with no easing lag.
+	    Nothing is placed from an absolute input coordinate, so there is no
+	    drift and no jump on the first pixel of a drag.
 
 	CLIPPING
 	  * The content panel clips to its own rounded corners, every row is inset
@@ -58,8 +58,8 @@ local TOUCH = UserInputService.TouchEnabled
 local TAP_MAX_TRAVEL = 10 -- px of net travel that still counts as a tap
 local TAP_MAX_TIME = 0.8 -- a "tap" held longer than this is not a tap
 local TAP_DEBOUNCE = 0.25 -- guards the double fire (InputEnded then Activated)
-local DRAG_FOLLOW = 20 -- higher = tighter follow. 20 is smooth but not laggy
-local DRAG_SETTLE = 0.2 -- px gap that counts as arrived, kills sub-pixel shimmer
+local DRAG_DIRECT = true -- apply drag immediately, never lerp toward the finger
+local DRAG_SETTLE = 0.12 -- s to wait before the grab feedback settles back
 
 --// player / gui -------------------------------------------------------------
 
@@ -207,57 +207,33 @@ end
 	Drag + tap on GuiObject signals only.
 	Returns a cleanup function. `onTap` fires once per genuine tap.
 
-	Placement never reads an absolute input coordinate. Only the finger delta is
-	used, added to a target that a RenderStepped lerp eases the frame toward.
-	That is what keeps the pill exactly under the finger and stops it hopping
-	when a tap produces a couple of jitter pixels.
+	WHY IT IS WRITTEN THIS WAY (mobile)
+	  A lerp was the thing making this feel bad. It put the frame permanently
+	  one frame behind the finger, which reads as rubber-banding, and it needed
+	  RenderStepped, which some Android executors sandbox. Now the position is
+	  applied straight from the move event: the frame is exactly under the
+	  finger on every sample, with no easing lag and no render-step dependency.
+
+	  Nothing is placed from an absolute coordinate either. The grab records the
+	  frame's position once, then every move is that origin plus the finger
+	  delta - so there is no drift and no jump on the first pixel of movement.
+
+	  At an edge the delta is clipped and the origin is re-anchored, so pushing
+	  past the screen edge does not build up slack that snaps back later.
 ]]
 local function makeDraggable(frame, handle, onTap, onGrabChange)
 	local conns = {}
 	local dragging = false
 	local moved = 0
 	local beganAt = 0
-	local startPos
-	local lastPos
+	local grabPoint
+	local origin
 	local lastTap = 0
-	local target
-	local current
-	local followConn
 
 	local function track(signal, fn)
 		local conn = signal:Connect(fn)
 		conns[#conns + 1] = conn
 		return conn
-	end
-
-	local function stopFollow()
-		if followConn then
-			followConn:Disconnect()
-			followConn = nil
-		end
-	end
-
-	local function syncNow()
-		local pos = Vector2.new(frame.AbsolutePosition.X, frame.AbsolutePosition.Y)
-		target = pos
-		current = pos
-	end
-
-	local function startFollow()
-		syncNow()
-		stopFollow()
-		followConn = RunService.RenderStepped:Connect(function(dt)
-			if not current or not target then
-				return
-			end
-			-- frame-rate independent exponential easing
-			local alpha = 1 - math.exp(-DRAG_FOLLOW * dt)
-			current = current:Lerp(target, alpha)
-			if (target - current).Magnitude < DRAG_SETTLE then
-				current = target
-			end
-			frame.Position = UDim2.fromOffset(current.X, current.Y)
-		end)
 	end
 
 	local function tryTap()
@@ -282,26 +258,32 @@ local function makeDraggable(frame, handle, onTap, onGrabChange)
 		dragging = true
 		moved = 0
 		beganAt = os.clock()
-		startPos = flat(input)
-		lastPos = startPos
-		startFollow()
+		grabPoint = flat(input)
+		origin = Vector2.new(frame.AbsolutePosition.X, frame.AbsolutePosition.Y)
 		if onGrabChange then
 			onGrabChange(true)
 		end
 	end)
 
 	track(handle.InputChanged, function(input)
-		if not dragging or not isMove(input) or not target then
+		if not dragging or not isMove(input) or not origin then
 			return
 		end
+
 		local pos = flat(input)
-		local delta = pos - lastPos
-		lastPos = pos
-		-- net displacement from the grab point: jitter cancels out, a real drag does not
-		moved = (pos - startPos).Magnitude
-		if delta.Magnitude > 0 then
-			target = clampToScreen(target + delta, frame.AbsoluteSize)
+		local delta = pos - grabPoint
+		moved = delta.Magnitude
+
+		local desired = origin + delta
+		local limit = Vector2.new(math.max(0, viewportSize().X - frame.AbsoluteSize.X), math.max(0, viewportSize().Y - frame.AbsoluteSize.Y))
+		local clamped = Vector2.new(math.clamp(desired.X, 0, limit.X), math.clamp(desired.Y, 0, limit.Y))
+
+		-- re-anchor at the edge so slack never accumulates
+		if clamped ~= desired then
+			origin = origin + (clamped - desired)
 		end
+
+		frame.Position = UDim2.fromOffset(math.floor(clamped.X), math.floor(clamped.Y))
 	end)
 
 	local function release()
@@ -309,20 +291,12 @@ local function makeDraggable(frame, handle, onTap, onGrabChange)
 			return
 		end
 		dragging = false
-		lastPos = nil
+		origin = nil
+		grabPoint = nil
 		if onGrabChange then
 			onGrabChange(false)
 		end
-		if target then
-			target = clampToScreen(target, frame.AbsoluteSize)
-		end
 		tryTap()
-		-- let the easing settle, then stop paying for the render step
-		task.delay(DRAG_SETTLE + 0.12, function()
-			if not dragging then
-				stopFollow()
-			end
-		end)
 	end
 
 	track(handle.InputEnded, function(input)
@@ -345,7 +319,8 @@ local function makeDraggable(frame, handle, onTap, onGrabChange)
 	end
 
 	return function()
-		stopFollow()
+		dragging = false
+		origin = nil
 		for _, conn in ipairs(conns) do
 			pcall(function()
 				conn:Disconnect()
@@ -580,8 +555,6 @@ function Rayfield:CreateWindow(options)
 		fade(closeButton, hoverInfo, Theme.Surface)
 		TweenService:Create(closeButton, hoverInfo, { TextColor3 = Theme.Muted }):Play()
 	end)
-
-
 		-- tabs: rail on wide screens, kept narrow on phones
 	local railW = math.min(148, math.max(92, math.floor(winW * 0.3)))
 
@@ -664,16 +637,25 @@ function Rayfield:CreateWindow(options)
 			return
 		end
 		closeToken += 1
+
+		-- Resizing on open is what used to make the window teleport: the stored
+		-- Position is centred (0.5 scale), so a new Size moved the frame under
+		-- itself. Hold the centre, resize, then re-place from the held centre.
+		local before = Vector2.new(main.AbsolutePosition.X, main.AbsolutePosition.Y)
+		local centre = before + Vector2.new(main.AbsoluteSize.X, main.AbsoluteSize.Y) / 2
+
 		applyMetrics()
 
-		-- only reposition when the window is actually outside the screen
-		local fresh = viewportSize()
-		local pos = Vector2.new(main.AbsolutePosition.X, main.AbsolutePosition.Y)
-		if pos.X < 0 or pos.Y < 0 then
-			pos = Vector2.new(math.floor((fresh.X - winW) / 2), math.floor((fresh.Y - winH) / 2))
+		local view = viewportSize()
+		local pos
+		if before.X < 0 or before.Y < 0 then
+			-- never placed or left off-screen: centre it cleanly
+			pos = (view - Vector2.new(winW, winH)) / 2
+		else
+			pos = centre - Vector2.new(winW, winH) / 2
 		end
 		pos = clampToScreen(pos, Vector2.new(winW, winH))
-		main.Position = UDim2.fromOffset(pos.X, pos.Y)
+		main.Position = UDim2.fromOffset(math.floor(pos.X), math.floor(pos.Y))
 
 		main.Visible = true
 		scale.Scale = 0.94
@@ -744,7 +726,7 @@ function Rayfield:CreateWindow(options)
 
 	function window:SetSubtitle(value)
 		subtitle = tostring(value)
-		subtitleLabel.Text = subtitle
+		subtitleLabel.Text = value
 	end
 
 	function window:CreateTab(name)
